@@ -299,5 +299,6 @@ def prompt_fields(text, parts):
     fields = images.prompt_fields("", photos) if photos else {}
     photo_refs = iter(fields.get("text", "").strip().splitlines())
     refs = [next(photo_refs) if p["kind"] == "image" else "@file:" + format_reference_value(p["path"]) for p in parts]
-    fields["text"] = "\n\n".join(filter(None, (text.rstrip(), "\n".join(refs))))
+    # Hermes lifts only the leading file block into the composer's attachment row.
+    fields["text"] = "\n\n".join(filter(None, ("\n".join(refs), text.rstrip())))
     return fields

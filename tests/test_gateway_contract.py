@@ -15,6 +15,14 @@ from bridge.register import Bridge
 
 
 class GatewayContract(unittest.TestCase):
+    def test_incoming_files_use_the_desktop_composer_attachment_block(self):
+        from bridge import files
+        parts = [{"kind": "audio", "path": "/examples/sound.mp3"},
+                 {"kind": "video", "path": "/examples/video.mp4"},
+                 {"kind": "file", "path": "/examples/report.pdf"}]
+        self.assertEqual(files.prompt_fields("[钉钉] caption", parts),
+                         {"text": "@file:/examples/sound.mp3\n@file:/examples/video.mp4\n@file:/examples/report.pdf\n\n[钉钉] caption"})
+
     def test_file_picker_wraps_authorized_selection_and_uses_the_bound_authority(self):
         from bridge import file_hooks, files
         from gateway import session_ancillary
