@@ -78,6 +78,13 @@ h plugins enable dingtalk-bridge
 
 `doctor` 会检查数据库字段、DWS 路径和机器人应用凭据是否存在。`install` 会复制桥接运行所需的文件。重跑相同版本会复用，遇到其他版本会保留原目录并提示升级方法。设置的权限用于把已配对用户的输入提交到其 Bot Chat。
 
+把配套维护技能装到同一个 profile。升级仓库后重跑这两行即可更新同名技能，并保留该目录下的本机排障笔记。
+
+```sh
+install -d "$bridge_home/skills/hermes-dingtalk-bridge"
+install -m 644 skills/hermes-dingtalk-bridge/SKILL.md "$bridge_home/skills/hermes-dingtalk-bridge/SKILL.md"
+```
+
 查看 `plugins enable` 的输出确认当前网关已载入。若网关未运行，先启动部署中负责这个 profile 的服务。若 CLI 提示需重启，等当前对话完成后按该部署的方式重载或重启**服务此 profile 的网关**；共享网关需考虑其他会话。尚未完成配对时普通钉钉消息继续交给原适配器。
 
 ## 5. 两个聊天框各确认一次
@@ -126,7 +133,7 @@ python3 setup_bridge.py --home "$bridge_home" status
 4. 如使用 iOS，在手机打开相同 Bot Chat 确认收发。若要验公开进度和 Markdown，请让 bot 在一次工具操作前说一句公开说明，最后回复一个小标题和两行列表。照原 profile 设置检查哪些发言可见。
 5. 用无私人内容的短音频、短视频和文档，从 Hermes、钉钉和机器人各发一轮。核对发送者、附件数和内容，点开语音和视频，再下载文档比较文件哈希。每条钉钉用户消息只应在 Hermes 开启一轮。
 6. PDF 选一份两页内容不同的测试件。确认 Hermes 同一条用户消息内出现第一页缩略图，点文件入口能翻到第二页，上一轮回执或重复回调不会多出一条。也可以先用离线回放验收原版桌面组件。[离线 PDF 验收](../desktop/README.md#在未打补丁的桌面上回放-pdf)
-7. 若 Mac 总是等到回答完成才出现用户气泡，再核对实时气泡补丁。只有旧记录显示长路径或需要右侧文档卡时，才评估附件兼容补丁。若卡在发送或出现重复，查看发送账本状态。[宿主改动清单](../desktop/README.md#哪些功能需要改-hermes) · [维护技能](../skills/hermes-dingtalk-bridge/SKILL.md)
+7. 若 Mac 总是等到回答完成才出现用户气泡，让 bot 用上面安装的技能检查正在运行的桌面构建。若卡在发送或出现重复，查看发送账本状态。[宿主改动清单](../desktop/README.md#哪些功能需要改-hermes) · [维护技能](../skills/hermes-dingtalk-bridge/SKILL.md)
 
 从 v1.0 升级的现有绑定沿用原来的文字范围。按[维护步骤](../skills/hermes-dingtalk-bridge/SKILL.md)升级源码并保留账本。用户同意同步其图片后，运行 `python3 setup_bridge.py --home "$bridge_home" images on`，再重载该 profile 的桥接。改用 `images off` 并重载可恢复文字范围。新配对默认包含图片。
 

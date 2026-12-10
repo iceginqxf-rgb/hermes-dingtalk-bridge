@@ -9,7 +9,7 @@
 | 双向收发、本人身份、顺序与去重、公开发言、Markdown、图片、语音、视频、文件 | profile 内的桥接插件。网关、钉钉适配器、DWS 和 iOS 均沿用各自的安装 | 保留配对与投递账本。在同一会话核对发送者、附件、顺序和回复次数 |
 | 新收到的 PDF 同条显示首页、点开原件 | v1.4 的网关插件生成 JPEG，把它和 PDF 放进一个原生附件区。Mac 原版已有图片显示和原文件打开能力 | 用下面的离线回放检查一条用户消息、一张首页和一个可打开的原件 |
 | Mac 在机器人开口前先显示钉钉用户气泡 | 这版桌面仍需 `live-user-bubble.patch`。已开始的外部提交要插入原生记录，并与最终历史按提交 ID 合并。桌面 SDK 能观察事件，尚未公开这两个写入操作 | 打开会话观察一轮慢回复，再切走切回，确认用户气泡先出现且只出现一次。[桌面 SDK](https://github.com/NousResearch/hermes-agent/blob/84447581ed38b4d56e388ec1ce6783aac09ab88c/apps/docs/content/en/developer-guide/desktop-plugin-sdk.md) |
-| 旧格式记录的附件行、文档的 Mac 右侧预览卡 | `incoming-attachments.patch` 是可选兼容补丁。旧记录把附件放在配文后面。原版打开新 PDF 时，本地交给系统查看器，远端走已认证的文件下载。当前 SDK 没有替换历史用户附件行的接口 | 需要保留这些旧记录的排版或右侧栏体验时再验收。对已装补丁的客户端，文件卡和首页可以同条显示 |
+| 旧格式消息的文档 | 配文写在引用前的旧记录沿用 Hermes 原有显示。文件入口可能显示完整路径，本地原件用系统查看器打开 | 点旧记录的文件入口核对原件。v1.4 起收到的可渲染 PDF 同条显示首页 |
 
 网关插件有两个需要随 Hermes 升级复测的运行时接入点。`file_hooks.py` 观察已认证的 `file.attach`，确认本人在 Hermes 选择过的文件。它也补足钉钉适配器对纯附件回调的提取。升级时还应检查会话提交和回执查询接口、数据库字段。安装器只写 profile 的插件目录。
 
@@ -26,7 +26,7 @@ cd "$hermes_src/apps/desktop"
 node node_modules/vitest/vitest.mjs run --project ui src/components/assistant-ui/thread/bridge-pdf-probe.test.tsx
 ```
 
-测试使用原版聊天组件渲染桥接实际生成的消息，点击同条消息内的 PDF 入口，核对交给系统打开的原件 SHA-256。验证带两份兼容补丁的构建时，可给同一命令设置 `BRIDGE_PDF_LIVE_ROW=1`，同时检查本轮开始时的气泡和重开后的记录。需要密码或无法渲染的 PDF 保留文件入口。v1.4 为升级后收到的 PDF 生成首页，已有聊天记录按原样读取。
+测试挂载 Hermes 聊天组件，点击同条消息的文件入口，用 SHA-256 核对系统打开的完整 PDF。它也回放配文在前的旧格式，确认旧文件仍可打开。在支持实时用户气泡的桌面上设置 `BRIDGE_PDF_LIVE_ROW=1`，还能回放正在处理时的气泡。v1.4 起为新收到的 PDF 生成首页。受密码保护或无法渲染的 PDF 保留原文件入口。
 
 ## 提前显示钉钉用户气泡
 
@@ -36,19 +36,13 @@ node node_modules/vitest/vitest.mjs run --project ui src/components/assistant-ui
 
 ## 在独立源码副本验证
 
-从**本桥接仓库的根目录**运行。以下命令会准备一个新的上游副本，在其中应用补丁。
+从桥接仓库根目录运行，只读检查会区分源码已有改动、整份补丁可以应用、源码需要人工比对三种状态。把 `hermes_src` 指向实际桌面源码的 Git 根目录。若新版已能提前显示气泡，直接沿用新版。
 
 ```sh
-bridge_patch="$PWD/desktop/live-user-bubble.patch"
-bridge_src=$(mktemp -d)
-git clone --filter=blob:none https://github.com/NousResearch/hermes-agent.git "$bridge_src/hermes"
-cd "$bridge_src/hermes"
-git checkout --detach 84447581ed38b4d56e388ec1ce6783aac09ab88c
-git apply --check "$bridge_patch"
-git apply "$bridge_patch"
+sh desktop/check-live-bubble.sh "$hermes_src"
 ```
 
-如在其他 Hermes 版本上评估，先检查 `git apply --reverse --check "$bridge_patch"` 是否表明已经包含该补丁；文件有演进时，以实际气泡验收和回归用例判定。正向检查失败时应对照变化移植。安装在其他电脑上的打包版，需要支持这一行为的构建才能显示同样效果。
+如果确认有延迟、检查返回 `applicable`，用 `sh desktop/check-live-bubble.sh --apply "$hermes_src"` 恢复补丁。脚本先检查所有运行时代码，即使本地测试有其他改动也能认出完整的气泡修复。只有整份源码和测试都能干净应用时才会写入。`diverged` 表示需要先对照当前上游实现；`present` 时可以直接测试，若运行的是旧构建，再重建该客户端。
 
 使用该提交要求的 Node.js 和 pnpm，从 Hermes 源码根目录运行以下测试。
 
@@ -66,21 +60,19 @@ pnpm exec vitest run \
 
 可在 `apps/desktop` 运行 `pnpm run dev` 启动修改后的客户端验收。装成 Mac 应用时按对应上游版本的构建与签名方式部署，例如源码打包使用 `pnpm run dist:mac`。安装助手只管理 profile 内的桥接，替换日常使用的桌面客户端是单独的部署动作。iOS 无需应用此补丁。[桌面开发文档](https://github.com/NousResearch/hermes-agent/blob/84447581ed38b4d56e388ec1ce6783aac09ab88c/apps/desktop/README.md) · [桌面构建文档](https://github.com/NousResearch/hermes-agent/blob/84447581ed38b4d56e388ec1ce6783aac09ab88c/apps/desktop/BUILDING.md) · [上游许可](LICENSE.hermes)
 
-## 钉钉附件在会话中的显示
+## 已经安装过旧附件补丁
 
-若旧记录中的附件只显示很长的本机路径，或希望文档在 Mac 右侧栏打开，可在同一上游基线应用 `incoming-attachments.patch`。它兼容排在配文后面的附件，也识别刚收到的附件。桌面沿用原消息和本机保存的原件。这个补丁可以单独应用，也可以与提前显示气泡的补丁一起使用。
-
-从**桥接仓库根目录**执行。将 `hermes_src` 设为准备构建的 Hermes 源码目录。
+仅对曾启用额外右侧文档预览的旧源码构建，需要撤回那份改动。干净上游和使用原生附件区的客户端可直接验收 PDF。在桥接仓库根目录取出历史版本的补丁，反向检查通过后撤回。若检查失败，先核对当前源码是否已经使用上游的附件组件。
 
 ```sh
-attachment_patch="$PWD/desktop/incoming-attachments.patch"
-git -C "$hermes_src" apply --check "$attachment_patch"
-git -C "$hermes_src" apply "$attachment_patch"
-cd "$hermes_src/apps/desktop"
-pnpm exec vitest run src/lib/dingtalk-attachments.test.ts \
-  src/components/assistant-ui/thread/dingtalk-attachments.test.tsx \
-  src/components/assistant-ui/directive-attachment-media.test.tsx \
-  src/components/chat/preview-attachment.test.tsx
+(
+  set -e
+  retired_patch=$(mktemp)
+  trap 'rm -f "$retired_patch"' EXIT
+  git show db262a18a470252346f2198230b64937db48745e:desktop/incoming-attachments.patch > "$retired_patch"
+  git -C "$hermes_src" apply --reverse --check "$retired_patch"
+  git -C "$hermes_src" apply --reverse "$retired_patch"
+)
 ```
 
-构建并启动修改后的桌面客户端，重新进入原来出现长路径的 Bot Chat。点原音频的播放键，检查进度是否前进。点原视频的播放键，检查画面。最后在 PDF 文件名旁点「打开预览」，核对文档内容。原文件可读时，三项都可以用已有消息完成。
+按该安装原有方式重建桌面并重新打开。桥接仍从原记录读取文件，已保存的会话和附件可以继续使用。
