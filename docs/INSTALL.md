@@ -123,7 +123,7 @@ python3 setup_bridge.py --home "$bridge_home" status
    另外让机器人在回复里用 Hermes 的 `MEDIA:` 图片指令发一张测试图。核对钉钉的发送者是机器人，正文里看得到同一张图，前后配文顺序正确。
 4. 如使用 iOS，在手机打开相同 Bot Chat 确认收发。若要验公开进度和 Markdown，请让 bot 在一次工具操作前说一句公开说明，最后回复一个小标题和两行列表。照原 profile 设置检查哪些发言可见。
 5. 用无私人内容的短音频、短视频和文档，从 Hermes、钉钉和机器人各发一轮。核对发送者、附件数和内容，点开语音和视频，再下载文档比较文件哈希。每条钉钉用户消息只应在 Hermes 开启一轮。
-6. 若 Mac 仍要等到回答完成才出现用户气泡，检查桌面版本及对应补丁。若卡在发送或出现重复，查看发送账本状态。[桌面兼容步骤](../desktop/README.md) · [维护技能](../skills/hermes-dingtalk-bridge/SKILL.md)
+6. 若 Mac 仍要等到回答完成才出现用户气泡，检查桌面版本及对应补丁。如果钉钉附件已到但只显示长路径，用桌面附件补丁后重新打开原消息，点播音视频并打开 PDF 预览。若卡在发送或出现重复，查看发送账本状态。[桌面兼容步骤](../desktop/README.md) · [维护技能](../skills/hermes-dingtalk-bridge/SKILL.md)
 
 从 v1.0 升级的现有绑定沿用原来的文字范围。按[维护步骤](../skills/hermes-dingtalk-bridge/SKILL.md)升级源码并保留账本。用户同意同步其图片后，运行 `python3 setup_bridge.py --home "$bridge_home" images on`，再重载该 profile 的桥接。改用 `images off` 并重载可恢复文字范围。新配对默认包含图片。
 

@@ -1,0 +1,289 @@
+diff --git a/apps/desktop/src/lib/chat-runtime.ts b/apps/desktop/src/lib/chat-runtime.ts
+index 67f422eebe..f7bf3619e2 100644
+--- a/apps/desktop/src/lib/chat-runtime.ts
++++ b/apps/desktop/src/lib/chat-runtime.ts
+@@ -6,6 +6,7 @@ import type { QuickModelOption } from '@/app/chat/composer/types'
+ import type { ClientSessionState } from '@/app/types'
+ import { formatRefValue } from '@/components/assistant-ui/directive-text'
+ import { type ChatMessage, type ChatMessagePart, chatMessageText, textPart } from '@/lib/chat-messages'
++import { dingTalkAttachments } from '@/lib/dingtalk-attachments'
+ import { foldPersonalityName } from '@/lib/personalities'
+ import type { ComposerAttachment } from '@/store/composer'
+ import type { SessionInfo } from '@/types/hermes'
+@@ -486,13 +487,25 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
+       : {}
+ 
+   if (role === 'user') {
++    const content = message.parts.filter(
++      (part): part is Extract<ChatMessagePart, { type: 'text' }> => part.type === 'text'
++    )
++    const bridge = content.length === 1 ? dingTalkAttachments(content[0].text, message.submissionId) : null
++    const refs = message.attachmentRefs ?? []
++
+     return {
+       id: message.id,
+       role,
+-      content: message.parts.filter((part): part is Extract<ChatMessagePart, { type: 'text' }> => part.type === 'text'),
++      content: bridge ? [{ ...content[0], text: bridge.caption }] : content,
+       attachments: [],
+       createdAt,
+-      metadata: { custom: { attachmentRefs: message.attachmentRefs ?? [], ...reactionMeta, ...timelineMeta } }
++      metadata: {
++        custom: {
++          attachmentRefs: bridge ? [...new Set([...bridge.refs, ...refs])] : refs,
++          ...reactionMeta,
++          ...timelineMeta
++        }
++      }
+     } as ThreadMessage
+   }
+ 
+diff --git a/apps/desktop/src/components/assistant-ui/thread/user-message.tsx b/apps/desktop/src/components/assistant-ui/thread/user-message.tsx
+index 37c72d9cdb..b5dffced8c 100644
+--- a/apps/desktop/src/components/assistant-ui/thread/user-message.tsx
++++ b/apps/desktop/src/components/assistant-ui/thread/user-message.tsx
+@@ -19,11 +19,13 @@ import { MessageTimelineTimestamp } from '@/components/assistant-ui/thread/timel
+ import { type RestoreMessageTarget } from '@/components/assistant-ui/thread/types'
+ import { useMessageReactions } from '@/components/assistant-ui/thread/use-message-reactions'
+ import { UserMessageText } from '@/components/assistant-ui/thread/user-message-text'
++import { PreviewAttachment } from '@/components/chat/preview-attachment'
+ import { Button } from '@/components/ui/button'
+ import { Codicon } from '@/components/ui/codicon'
+ import { Tip } from '@/components/ui/tooltip'
+ import { useResizeObserver } from '@/hooks/use-resize-observer'
+ import { useI18n } from '@/i18n'
++import { dingTalkAttachmentPath } from '@/lib/dingtalk-attachments'
+ import { triggerHaptic } from '@/lib/haptics'
+ import { StopFilled } from '@/lib/icons'
+ import { LruCache } from '@/lib/lru-cache'
+@@ -262,11 +264,28 @@ const ProcessNotificationNote: FC<{ text: string }> = ({ text }) => {
+   return <BackgroundResult process report={detail} text={headline} />
+ }
+ 
++function bridgeDocumentPath(ref: string): string | null {
++  return ref.startsWith('@file:') && !isMediaAttachmentRef(ref) ? dingTalkAttachmentPath(ref) : null
++}
++
++function UserAttachments({ refs }: { refs: readonly string[] }) {
++  const documents = refs.map(bridgeDocumentPath)
++  if (!documents.some(Boolean)) {
++    return <DirectiveContent text={refs.join(' ')} />
++  }
++
++  return refs.map((ref, index) => {
++    const target = documents[index]
++    const key = `${index}:${ref}`
++    return target ? <PreviewAttachment key={key} target={target} /> : <DirectiveContent key={key} text={ref} />
++  })
++}
++
+ function isChipOnlyTurn(hasBody: boolean, attachmentRefs: readonly string[]): boolean {
+   return (
+     !hasBody &&
+     attachmentRefs.length > 0 &&
+-    attachmentRefs.every(ref => isAttachmentRef(ref) && !isMediaAttachmentRef(ref))
++    attachmentRefs.every(ref => isAttachmentRef(ref) && !isMediaAttachmentRef(ref) && !bridgeDocumentPath(ref))
+   )
+ }
+ 
+@@ -708,7 +727,7 @@ export const UserMessage: FC<{
+           // render as thumbnails, file refs as chips; no border.
+           attachmentRefs.length > 0 && !chipOnlyTurn ? (
+             <div className="mb-2 flex flex-wrap gap-1">
+-              <DirectiveContent text={attachmentRefs.join(' ')} />
++              <UserAttachments refs={attachmentRefs} />
+             </div>
+           ) : null
+         }
+diff --git a/apps/desktop/src/lib/dingtalk-attachments.ts b/apps/desktop/src/lib/dingtalk-attachments.ts
+new file mode 100644
+index 0000000000..a88b947747
+--- /dev/null
++++ b/apps/desktop/src/lib/dingtalk-attachments.ts
+@@ -0,0 +1,44 @@
++import { referenceRe, unquoteReferenceValue } from '@/components/assistant-ui/reference-kinds'
++
++const FILE_PATH = /\/attachments\/dingtalk-bridge\/[a-f0-9]{64}\/\d+\/(?:\.preview\/)?[^/]+$/
++const IMAGE_PATH = /\/native-inputs\/[a-f0-9]{64}\/[^/]+$/
++
++export function dingTalkAttachmentPath(line: string): string | null {
++  const match = referenceRe().exec(line)
++
++  if (!match || match[0] !== line || (match[1] !== 'file' && match[1] !== 'image')) {
++    return null
++  }
++
++  const value = unquoteReferenceValue(match[2])
++  const path = value.replaceAll('\\', '/')
++
++  if (!/^(?:\/(?!\/)|[a-z]:\/)/i.test(path) || /(?:^|\/)\.{1,2}(?:\/|$)|%2f|%5c|%2e/i.test(path)) {
++    return null
++  }
++
++  return (match[1] === 'file' ? FILE_PATH : IMAGE_PATH).test(path) ? value : null
++}
++
++/** Restore the attachment row at display time, including an already cached transcript.
++ * Bridge submissions carry their origin in the gateway's submission ID. Their old wire
++ * format put the attachment block after the caption; newer submissions put it first. */
++export function dingTalkAttachments(text: string, submissionId?: string): { caption: string; refs: string[] } | null {
++  if (!submissionId?.startsWith('["plugin","dingtalk-bridge",') || !text.includes('@')) {
++    return null
++  }
++
++  const body = text.trim()
++  const captionFirst = body.startsWith('[钉钉]')
++  const separator = captionFirst ? body.lastIndexOf('\n\n') : body.indexOf('\n\n[钉钉]')
++
++  if (separator < 0) {
++    return null
++  }
++
++  const before = body.slice(0, separator)
++  const after = body.slice(separator + 2)
++  const refs = (captionFirst ? after : before).split('\n')
++
++  return refs.every(dingTalkAttachmentPath) ? { caption: captionFirst ? before : after, refs } : null
++}
+diff --git a/apps/desktop/src/lib/dingtalk-attachments.test.ts b/apps/desktop/src/lib/dingtalk-attachments.test.ts
+new file mode 100644
+index 0000000000..99ace79104
+--- /dev/null
++++ b/apps/desktop/src/lib/dingtalk-attachments.test.ts
+@@ -0,0 +1,83 @@
++import { describe, expect, it } from 'vitest'
++
++import { textPart, toChatMessages } from '@/lib/chat-messages'
++import { toRuntimeMessage } from '@/lib/chat-runtime'
++import { dingTalkAttachments } from '@/lib/dingtalk-attachments'
++
++const submissionId = JSON.stringify(['plugin', 'dingtalk-bridge', 'paired-route', 'synthetic-message'])
++const digest = 'a'.repeat(64)
++const root = '/home/example/.hermes/attachments/dingtalk-bridge/' + digest + '/0'
++const caption = '[钉钉] 附件说明\n\n第二段'
++const tone = '@file:' + root + '/tone.mp3'
++const clip = '@file:' + root + '/clip.mp4'
++const pdf = '@file:"' + root + '/测试 document.pdf"'
++const image = '@image:/home/example/.hermes/cache/documents/native-inputs/' + digest + '/photo.png'
++
++describe('incoming DingTalk attachment rows in Desktop', () => {
++  it.each([tone, clip, pdf, '@file:' + root + '/.preview/voice.mp3'])(
++    'renders the original caption-first history through the native attachment row: %s',
++    ref => {
++      const [stored] = toChatMessages([
++        {
++          role: 'user',
++          id: 12,
++          timestamp: 42,
++          content: caption + '\n\n' + ref + '\n\n--- Attached Context ---\n\n📎 ' + ref + ' (binary attachment)',
++          display_metadata: JSON.stringify({ submission_id: submissionId })
++        }
++      ])
++      for (const input of [stored, JSON.parse(JSON.stringify(stored))]) {
++        const row = toRuntimeMessage(input)
++        expect(row.metadata.custom).toMatchObject({ rowId: 12, attachmentRefs: [ref] })
++        expect(row.content).toMatchObject([{ type: 'text', text: caption }])
++        expect(row.id).toBe(stored.id)
++      }
++    }
++  )
++
++  it('renders a started input and its canonical history with the same caption and playable files', () => {
++    const wire = [tone, clip, pdf].join('\n') + '\n\n' + caption
++    const [persisted] = toChatMessages([
++      { role: 'user', content: wire, display_metadata: JSON.stringify({ submission_id: submissionId }) }
++    ])
++    const live = { id: 'user-' + submissionId, role: 'user' as const, parts: [textPart(wire)], submissionId }
++
++    for (const input of [live, persisted]) {
++      const row = toRuntimeMessage(input)
++      expect(row.metadata.custom?.attachmentRefs).toEqual([tone, clip, pdf])
++      expect(row.content).toMatchObject([{ text: caption }])
++    }
++    expect(live.parts[0]).toMatchObject({ text: wire })
++  })
++
++  it('keeps mixed live attachments in order and uses each existing reference once', () => {
++    const wire = [tone, image, pdf].join('\n') + '\n\n' + caption
++    const row = toRuntimeMessage({
++      id: 'user-live',
++      role: 'user',
++      parts: [textPart(wire)],
++      submissionId,
++      attachmentRefs: [image]
++    })
++    expect(row.metadata.custom?.attachmentRefs).toEqual([tone, image, pdf])
++    expect(row.content).toMatchObject([{ text: caption }])
++  })
++
++  it('preserves ordinary messages, inline mentions and references outside the bridge attachment store', () => {
++    const normal = caption + '\n\n' + tone
++    expect(dingTalkAttachments(normal, 'local')).toBeNull()
++    expect(dingTalkAttachments(normal)).toBeNull()
++    for (const block of [
++      tone + ' in a sentence',
++      '@file:/tmp/tone.mp3',
++      '@folder:' + root,
++      tone + '\n@file:/tmp/other.pdf',
++      '@file://server' + root + '/clip.mp4',
++      '@file:/tmp/../prefix' + root + '/tone.mp3',
++      '@file:' + root + '/../../tone.mp3'
++    ]) {
++      expect(dingTalkAttachments(caption + '\n\n' + block, submissionId)).toBeNull()
++    }
++    expect(dingTalkAttachments(tone + '\n\nanother caption', submissionId)).toBeNull()
++  })
++})
+diff --git a/apps/desktop/src/components/assistant-ui/thread/dingtalk-attachments.test.tsx b/apps/desktop/src/components/assistant-ui/thread/dingtalk-attachments.test.tsx
+new file mode 100644
+index 0000000000..27b640f626
+--- /dev/null
++++ b/apps/desktop/src/components/assistant-ui/thread/dingtalk-attachments.test.tsx
+@@ -0,0 +1,47 @@
++import { cleanup, render, screen, waitFor } from '@testing-library/react'
++import { afterEach, expect, it } from 'vitest'
++
++import { toChatMessages } from '@/lib/chat-messages'
++import { toRuntimeMessage } from '@/lib/chat-runtime'
++
++import { assistantMessage, stubThreadEnvironment, stubThreadViewportSize, ThreadRuntime } from '../test-utils'
++
++import { Thread } from '.'
++
++stubThreadEnvironment()
++stubThreadViewportSize()
++
++afterEach(() => {
++  cleanup()
++  delete (window as { hermesDesktop?: unknown }).hermesDesktop
++})
++
++it('shows playable media and a named document preview inside a restored DingTalk turn', async () => {
++  const root = '/home/sample/.hermes/attachments/dingtalk-bridge/' + 'a'.repeat(64)
++  const paths = ['0/tone.mp3', '1/clip.mp4', '2/report.pdf'].map(file => root + '/' + file)
++  const refs = paths.map(path => '@file:' + path)
++  const id = JSON.stringify(['plugin', 'dingtalk-bridge', 'paired-route', 'synthetic-message'])
++  const [user] = toChatMessages([
++    {
++      role: 'user',
++      id: 12,
++      content: '[钉钉] 文件\n\n' + refs.join('\n') + '\n\n--- Attached Context ---\n\n' + refs.join('\n'),
++      display_metadata: JSON.stringify({ submission_id: id })
++    }
++  ])
++  window.hermesDesktop = {
++    readFileDataUrl: async (path: string) =>
++      path.endsWith('.mp3') ? 'data:audio/mpeg;base64,QQ==' : 'data:video/mp4;base64,QQ=='
++  } as Window['hermesDesktop']
++  const { container } = render(
++    <ThreadRuntime messages={[toRuntimeMessage(user), assistantMessage()]}>
++      <Thread />
++    </ThreadRuntime>
++  )
++
++  await waitFor(() => expect(container.querySelector('audio[controls]')?.getAttribute('src')).toBeTruthy())
++  await waitFor(() => expect(container.querySelector('video[controls]')?.getAttribute('src')).toBeTruthy())
++  expect(await screen.findByText('report.pdf')).toBeTruthy()
++  expect(await screen.findByRole('button', { name: /open preview/i })).toBeTruthy()
++  expect(container.textContent).not.toContain(root)
++})
