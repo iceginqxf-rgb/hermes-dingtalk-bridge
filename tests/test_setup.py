@@ -194,6 +194,20 @@ print(json.dumps(data))
         self.assertEqual(custom.read_text(), "# local customizations")
         self.assertEqual((self.root / "personal.json").read_bytes(), before)
 
+    def test_image_consent_can_change_without_resetting_an_existing_binding(self):
+        self.pair()
+        path = self.root / "personal.json"
+        original = pairing.read_json(path)
+        self.assertIs(original.pop("sync_images"), True)
+        pairing.write_private(path, original)  # a 1.0 enrollment never opted into images
+        self.assertIn("已关闭", self.action("status"))
+        self.admit("already in the chat at opt-in")
+        floor = self.src.execute("SELECT MAX(seq) FROM session_admissions").fetchone()[0]
+        for setting, expected in (("on", True), ("on", True), ("off", False)):
+            self.action("images", setting)
+            self.assertEqual(pairing.read_json(path), {**original, "sync_images":expected, "images_start_seq":floor})
+            self.admit("a new message " + str(self.src.total_changes))
+
     def test_ambiguous_account_requires_selection_and_group_fails_closed(self):
         args = SimpleNamespace(dws=str(self.dws), account=None, bot=None, bot_id="bot-id", robot_code=None)
         accounts = [{"profile":i+":user", "corpId":i, "userId":"user"} for i in ("one","two")]

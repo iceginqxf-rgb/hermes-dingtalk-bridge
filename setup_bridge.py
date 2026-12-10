@@ -17,7 +17,7 @@ from bridge import pairing
 from bridge.pairing import SetupError
 
 PLUGIN = "dingtalk-bridge"
-FILES = ("__init__.py", "plugin.yaml", "pairing.py", "personal.py", "register.py", "speech.py")
+FILES = ("__init__.py", "plugin.yaml", "images.py", "pairing.py", "personal.py", "register.py", "speech.py")
 SOURCE = Path(__file__).resolve().parent / "bridge"
 SCHEMA = {
     "sessions": "id session_key source created_source chat_type archived",
@@ -114,7 +114,7 @@ def status(home):
     active = pairing.read_json(root / "personal.json")
     pending = pairing.read_json(root / "pairing.json")
     if active.get("binding_version") == 1:
-        print("配对已完成。")
+        print("配对已完成。图片同步" + ("已开启。" if active.get("sync_images") else "已关闭。"))
     elif active:
         print("发现已有绑定，格式与本发行版不同。")
     elif pending.get("expires", 0) > time.time():
@@ -135,6 +135,7 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("doctor", "install", "finish", "status"):
         commands.add_parser(name)
+    commands.add_parser("images").add_argument("setting", choices=("on", "off"))
     pair = commands.add_parser("pair")
     bot = pair.add_mutually_exclusive_group(required=True)
     bot.add_argument("--bot", help="钉钉机器人的准确显示名")
@@ -160,6 +161,20 @@ def main(argv=None):
                 raise SetupError("请先执行 install，并在同一 profile 启用桥接。")
             print("请在 15 分钟内，分别在目标 Hermes Bot Chat 和钉钉机器人私聊各发送一条完全相同的文字。")
             print(pairing.begin(home, selection(home, args)))
+        elif args.command == "images":
+            with pairing.locked(home) as root:
+                path = root / "personal.json"
+                binding = pairing.read_json(path)
+                if binding.get("binding_version") != 1:
+                    raise SetupError("请先完成当前版本的配对。")
+                if args.setting == "on" and not binding.get("sync_images"):
+                    with closing(pairing.source_db(home)) as src:
+                        binding["images_start_seq"] = src.execute(
+                            "SELECT COALESCE(MAX(seq),0) FROM session_admissions WHERE target_session_id=?",
+                            (binding["session_id"],)).fetchone()[0]
+                binding["sync_images"] = args.setting == "on"
+                pairing.write_private(path, binding)
+            print("已保存图片同步设置，重载该 profile 的桥接后对新消息生效。")
         elif args.command == "finish":
             print("配对完成，新消息将开始同步。" if pairing.finish(home) else "已经完成配对。")
         else:

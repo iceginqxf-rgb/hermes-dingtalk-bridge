@@ -66,17 +66,23 @@ def source_db(home):
     return sqlite3.connect((home / "state.db").as_uri() + "?mode=ro", uri=True, timeout=3)
 
 
-def human_text(payload):
+def human_text(payload, *, with_images=False):
     client = (payload.get("surface_v1") or {}).get("client") or {}
     author = (payload.get("cli_turn_v1") or {}).get("turn_author") or {}
     if client.get("kind") not in ("desktop", "mobile", "webapp"):
         return None
     if (payload.get("display_v1") or {}).get("kind") == "hidden" or author.get("is_bot") or str(author.get("id", "")).startswith("bot:"):
         return None
-    if any(payload.get(k) for k in ("local_automation_v1", "unattended", "turn_origin", "attachments_v1", "images", "attachments", "media", "image_urls")):
+    attachments = payload.get("attachments_v1")
+    if attachments:
+        from .images import EXTENSIONS
+        if (not with_images or not isinstance(attachments, dict) or not attachments.get("media_types")
+                or any(m not in EXTENSIONS for m in attachments["media_types"])):
+            return None
+    if any(payload.get(k) for k in ("local_automation_v1", "unattended", "turn_origin", "images", "attachments", "media", "image_urls")):
         return None
     text = payload.get("text")
-    return text if isinstance(text, str) and text.strip() else None
+    return text if isinstance(text, str) and (text.strip() or (with_images and payload.get("attachments_v1"))) else None
 
 
 def begin(home, selection):
@@ -148,7 +154,7 @@ def finish(home):
             sid, key, principal = matches.pop()
             seq = src.execute("SELECT COALESCE(MAX(seq),0) FROM session_admissions").fetchone()[0]
             mid = src.execute("SELECT COALESCE(MAX(id),0) FROM messages").fetchone()[0]
-        binding = dict(p["selection"], binding_version=1, session_id=sid, session_key=key,
+        binding = dict(p["selection"], binding_version=1, sync_images=True, session_id=sid, session_key=key,
                        principal=principal, sender_id=p["sender_id"], pair_message_id=p["pair_message_id"],
                        start_seq=seq, start_message_id=mid)
         write_private(path, binding)

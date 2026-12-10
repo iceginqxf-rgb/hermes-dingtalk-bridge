@@ -11,17 +11,19 @@ import uuid
 from contextlib import closing, contextmanager
 from pathlib import Path
 
+from . import images
 from .pairing import human_text
 
 
 class PersonalMirror:
-    def __init__(self, home, binding, resolve_chat, send_bot, inject, log, *, speech=None):
+    def __init__(self, home, binding, resolve_chat, send_bot, inject, log, *, speech=None, prepare_images=None):
         self.home = Path(home)
         self.binding = binding
         self.resolve_chat = resolve_chat
         self.send_bot = send_bot
         self.inject = inject
         self.log = log
+        self.prepare_images = prepare_images
         self.speech = speech
         self.root = self.home / "plugin-data" / "dingtalk-bridge"
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -42,14 +44,23 @@ class PersonalMirror:
                     attempts INTEGER NOT NULL DEFAULT 0, next_try REAL NOT NULL DEFAULT 0,
                     task TEXT, remote_id TEXT UNIQUE, error TEXT
                 );
+                CREATE TABLE IF NOT EXISTS image_outbox (
+                    seq INTEGER NOT NULL, part INTEGER NOT NULL, mime TEXT NOT NULL, data BLOB NOT NULL,
+                    PRIMARY KEY(seq,part)
+                );
                 CREATE INDEX IF NOT EXISTS outgoing_state ON outgoing(state, seq);
                 CREATE TABLE IF NOT EXISTS deferred (
                     message_id TEXT PRIMARY KEY, body TEXT NOT NULL, through_seq INTEGER NOT NULL,
                     delivered INTEGER NOT NULL DEFAULT 0
                 );
             """)
+            con.execute("BEGIN IMMEDIATE")
+            columns = {row["name"] for row in con.execute("PRAGMA table_info(deferred)")}
+            for name, sql in (("images", "TEXT"), ("retry_at", "REAL NOT NULL DEFAULT 0"), ("image_error", "TEXT")):
+                if name not in columns:
+                    con.execute(f"ALTER TABLE deferred ADD COLUMN {name} {sql}")
             # Existing callbacks keep the automation retry identity they may already have committed.
-            if "human_submit" not in {row["name"] for row in con.execute("PRAGMA table_info(deferred)")}:
+            if "human_submit" not in columns:
                 con.execute("ALTER TABLE deferred ADD COLUMN human_submit INTEGER NOT NULL DEFAULT 0")
             con.execute("INSERT OR IGNORE INTO cursor VALUES (1,?)", (binding["start_seq"],))
             if self.speech is not None:
@@ -95,17 +106,44 @@ class PersonalMirror:
         for seq, admission, raw, principal in rows:
             if principal != self.binding["principal"]:
                 continue
-            text = human_text(json.loads(raw))
+            payload = json.loads(raw)
+            with_images = (self.binding.get("sync_images") is True
+                           and seq > self.binding.get("images_start_seq", self.binding["start_seq"]))
+            text = human_text(payload, with_images=with_images)
             if text is None:
                 continue
+            if payload.get("attachments_v1"):
+                if not self._queue_images(con, f"{sid}/{admission}", text[:4000], payload["attachments_v1"]):
+                    continue
+                first = 4000
+            else:
+                first = 0
             # Keep the visible human text. Each part of an oversized prompt has a stable ID.
-            for offset in range(0, len(text), 4000):
+            for offset in range(first, len(text), 4000):
                 body = text[offset:offset + 4000]
                 if body.strip():
                     con.execute("INSERT OR IGNORE INTO outgoing(local_key,kind,body) VALUES (?,'user',?)",
                                 (f"{sid}/{admission}/{offset}", body))
         if rows:
             con.execute("UPDATE cursor SET seq=? WHERE id=1", (rows[-1][0],))
+
+    def _queue_images(self, con, key, caption, attachment):
+        try:
+            parts = images.read_outgoing(self.home, attachment)
+        except Exception as exc:
+            # Preserve evidence for this admission without losing future messages to a bad file.
+            con.execute("INSERT OR IGNORE INTO outgoing(local_key,kind,body,state,error) "
+                        "VALUES (?,'user',?,'media-unavailable',?)", (key + "/images/0", caption, type(exc).__name__))
+            self.log("personal: admitted images could not be captured")
+            return False
+        for start in range(0, len(parts), images.DWS_IMAGE_BATCH):
+            entry = con.execute("INSERT OR IGNORE INTO outgoing(local_key,kind,body) VALUES (?,'user',?)",
+                                (f"{key}/images/{start}", caption if start == 0 else ""))
+            if entry.rowcount:
+                con.executemany("INSERT INTO image_outbox VALUES (?,?,?,?)",
+                                [(entry.lastrowid, n, mime, data) for n, (mime, data) in
+                                 enumerate(parts[start:start + images.DWS_IMAGE_BATCH])])
+        return True
 
     def queue_reply(self, sid, turn, text):
         if not text or not text.strip() or not turn:
@@ -117,7 +155,7 @@ class PersonalMirror:
                         (f"{sid}/reply/{turn}", text))
         self.wake.set()
 
-    def callback(self, message_id, text):
+    def callback(self, message_id, text, sources=None):
         """Wait for receipts when a callback beats DWS. Equal text alone never consumes a DM."""
         if not message_id:
             return None
@@ -130,10 +168,11 @@ class PersonalMirror:
                 return "personal-native-seen" if previous[0] else "personal-callback-queued"
             pending = con.execute(
                 "SELECT MAX(seq) FROM outgoing WHERE kind='user' AND "
-                "(state IN ('sending','checking') OR (state='hold' AND trim(body)=?))",
-                (text.strip(),)).fetchone()[0]
-            con.execute("INSERT INTO deferred(message_id,body,through_seq,human_submit) VALUES (?,?,?,1)",
-                        (message_id, text, pending or 0))
+                "(state IN ('sending','checking') OR (state='hold' AND "
+                "(trim(body)=? OR (? AND EXISTS(SELECT 1 FROM image_outbox i WHERE i.seq=outgoing.seq)))))",
+                (text.strip(), bool(sources))).fetchone()[0]
+            con.execute("INSERT INTO deferred(message_id,body,through_seq,human_submit,images) VALUES (?,?,?,1,?)",
+                        (message_id, text, pending or 0, json.dumps(sources) if sources else None))
         self.wake.set()
         return "personal-mirror-awaiting-receipt" if pending else "personal-native-queued"
 
@@ -143,27 +182,38 @@ class PersonalMirror:
         with self.db() as con:
             con.execute("DELETE FROM deferred WHERE message_id IN "
                         "(SELECT remote_id FROM outgoing WHERE remote_id IS NOT NULL)")
-            rows = con.execute("SELECT message_id,body,human_submit FROM deferred AS d WHERE delivered=0 AND NOT EXISTS "
+            rows = con.execute("SELECT message_id,body,human_submit,images FROM deferred AS d WHERE delivered=0 AND retry_at<=? AND NOT EXISTS "
                                "(SELECT 1 FROM outgoing o WHERE o.kind='user' AND o.seq<=d.through_seq "
-                               "AND (o.state IN ('sending','checking') OR (o.state='hold' AND trim(o.body)=trim(d.body)))) "
-                               "ORDER BY d.rowid").fetchall()
-        for msg_id, body, human_submit in rows:
+                               "AND (o.state IN ('sending','checking') OR (o.state='hold' AND (trim(o.body)=trim(d.body) OR "
+                               "(d.images IS NOT NULL AND EXISTS(SELECT 1 FROM image_outbox i WHERE i.seq=o.seq)))))) "
+                               "ORDER BY d.rowid", (time.time(),)).fetchall()
+        for msg_id, body, human_submit, raw_images in rows:
             try:
-                admitted = self.inject(msg_id, body) if human_submit else self.inject(msg_id, body, legacy=True)
+                if raw_images:
+                    attachments = self.prepare_images(msg_id, json.loads(raw_images))
+                    admitted = self.inject(msg_id, body, attachments=attachments)
+                else:
+                    admitted = self.inject(msg_id, body) if human_submit else self.inject(msg_id, body, legacy=True)
             except Exception as exc:
                 self.log(f"personal: native admission deferred ({type(exc).__name__})")
+                if raw_images:
+                    with self.db() as con:
+                        con.execute("UPDATE deferred SET retry_at=?,image_error=? WHERE message_id=?",
+                                    (time.time() + 15, type(exc).__name__, msg_id))
+                    continue
                 admitted = False
             if not admitted:
                 # Retry the exact same gateway request ID. Outbound work remains independent.
                 self.next_native_try = time.monotonic() + 5
                 break
             with self.db() as con:
-                con.execute("UPDATE deferred SET delivered=1,body='' WHERE message_id=?", (msg_id,))
+                con.execute("UPDATE deferred SET delivered=1,body='',images=NULL,image_error=NULL WHERE message_id=?", (msg_id,))
             self.log("personal: distinct DingTalk message admitted")
 
-    def dws(self, args, body=None):
-        cmd = [self.cli, *args, "--profile", self.binding["profile"], "--format", "json", "--timeout", "12"]
-        result = subprocess.run(cmd, input=body, capture_output=True, text=True, timeout=22)
+    def dws(self, args, body=None, *, cwd=None):
+        cmd = [self.cli, *args, "--profile", self.binding["profile"], "--format", "json",
+               "--timeout", "60" if cwd else "12"]
+        result = subprocess.run(cmd, input=body, cwd=cwd, capture_output=True, text=True, timeout=100 if cwd else 22)
         if result.returncode:
             reason = "dws-exit-" + str(result.returncode)
             for data in (result.stderr, result.stdout):
@@ -200,9 +250,14 @@ class PersonalMirror:
         op = str(uuid.uuid5(uuid.NAMESPACE_URL, "hermes-dingtalk/" + row["local_key"]))
         try:
             if not row["task"]:
-                acknowledgement = self.dws(["chat", "+messages-send", "--as", "user", "--open-dingtalk-id",
-                                            self.binding["bot_id"], "--idempotency-key", op,
-                                            "--text", "-", "--body-stdin", "--yes"], row["body"])
+                args = ["chat", "+messages-send", "--as", "user", "--open-dingtalk-id",
+                        self.binding["bot_id"], "--idempotency-key", op]
+                with self.db() as con:
+                    parts = con.execute("SELECT mime,data FROM image_outbox WHERE seq=? ORDER BY part", (seq,)).fetchall()
+                if parts:
+                    acknowledgement = images.send_outgoing(self.dws, self.root, args, row["body"], parts)
+                else:
+                    acknowledgement = self.dws([*args, "--text", "-", "--body-stdin", "--yes"], row["body"])
                 task = (acknowledgement.get("sendReceipt") or {}).get("openTaskId")
                 if not acknowledgement.get("ok") or not task:
                     raise ValueError("personal send returned no task ID")
@@ -228,6 +283,7 @@ class PersonalMirror:
             with self.db() as con:
                 con.execute("UPDATE outgoing SET state='sent',remote_id=?,body='',error=NULL WHERE seq=?",
                             (ref["openMessageId"], seq))
+                con.execute("DELETE FROM image_outbox WHERE seq=?", (seq,))
                 consumed = con.execute("DELETE FROM deferred WHERE message_id=?", (ref["openMessageId"],)).rowcount
             self.log(f"personal: confirmed user seq={seq} early_echo={consumed}")
         except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as exc:
