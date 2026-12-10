@@ -1,6 +1,6 @@
 ---
 name: hermes-dingtalk-bridge
-description: 维护 Hermes Bot Chat 与钉钉原生私聊的文字、图片、音视频和文件同步。Hermes 升级后检查 Mac 实时用户气泡，按需恢复桌面补丁。也用于排查重复投递、本人身份、公开进度、Markdown 和 PDF 首页。
+description: 维护 Hermes Bot Chat 与钉钉、可选飞书原生私聊的文字和附件同步。排查本人身份、重复投递、飞书长连接、公开进度和 PDF 首页。Hermes 升级后检查 Mac 实时用户气泡及桌面补丁。
 ---
 
 # 钉钉桥接维护
@@ -58,6 +58,12 @@ SQL
 `sending` 表示个人发送已开始，`checking` 表示等待同一任务的回执。`hold` 需要核对会话或幂等窗口；`failed` 表示钉钉明确拒绝。机器人 `sent` 表示接口接受，`bot-unknown` 或 `bot-in-flight` 表示实际送达仍需核实，长文可能已部分送达。查实际会话后，按用户的决定补发缺的内容。保留账本和游标，避免重置去重依据。诊断记录只需状态、序号及时间。
 
 ## 本地回归与现场验收
+
+绑定飞书的实例还应检查同一 profile 的 `plugin-data/dingtalk-bridge/feishu.json` 和 `setup_bridge.py --home "$bridge_home" status`。绑定记录保存授权时的 CLI 工作区、应用、本人、私聊和 Hermes 会话 ID，凭据由飞书 CLI 保管。
+
+- 飞书进站按消息 ID 查看 `feishu_in`。`admitted` 表示已提交给 Thor，`echo` 表示镜像的本人消息已关联发送回执。实时通道使用 `im.message.receive_v1` 长连接，重连和周期校验从 `feishu_meta.history_sec` 续读该私聊。
+- 飞书出站按 `feishu_out.local_key`、`role`、`state` 和 `remote_id` 核对。遇到 `failed` 先查拒绝码，遇到 `uncertain` 先核对实际私聊。手动删除账本或换幂等键可能导致重复。上传报权限错误时检查相应身份的 IM 资源权限。
+- 飞书 CLI 返回 `not_configured` 时，用绑定的命名 profile 确认授权工作区。网关内的 CLI 可能自动选择 Hermes 专属工作区。保留原绑定和首次启用时间，在原授权环境核对应用与账号后重载。Mac 上的即时用户气泡沿用原桌面补丁。
 
 - 新环境无需账号即可执行安装、回执和图片传输测试，分别运行 `python3 -B -m unittest discover -s tests -p 'test_setup.py'`，以及同一命令下的 `test_personal.py`、`test_images.py` 和 `test_bot_media.py`。
 - 完整 Python 回归需要在支持版本的 Hermes Python 环境中运行。在桥接仓库根目录将 Hermes 源码加入 `PYTHONPATH`，执行 `python3 -B -m unittest discover -s tests -v`。它使用临时数据库和模拟发送器，验证真实网关提交类型、目标会话、两端配对、回执去重、公开文字过滤和 Markdown 分块。

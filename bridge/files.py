@@ -211,6 +211,10 @@ def stage_incoming(mirror, mid, sources, download):
         preview = playable_voice(path)
         part = {"kind": source["kind"], "path": str(preview),
                 "mime": mimetypes.guess_type(preview.name)[0] or "application/octet-stream"}
+        if source.get("implicit_caption"):
+            part["implicit_caption"] = source["implicit_caption"]
+        if path != preview:
+            part["original_path"] = str(path)
         if source["kind"] == "file" and (cover := pdf_preview.first_page(path)):
             part["cover"] = str(cover)
         staged.append(part)
