@@ -16,6 +16,65 @@ from bridge.register import Bridge
 
 
 class GatewayContract(unittest.TestCase):
+    def test_busy_redirect_uses_the_authenticated_handler_even_when_a_tool_turns_it_into_steer(self):
+        from agent.interrupt_control import InterruptControlMixin
+        from gateway import session_busy_controls as controls
+        from gateway.session_contract import SessionRef
+        from persistence.core.errors import AuthorityRefusal
+        from bridge.corrections import watch_redirects
+
+        home = "/profiles/example"
+        mirror = Mock(home=Path(home), binding={"session_id": "room", "principal": "owner"})
+        calls = []
+        mirror.reserve_correction.side_effect = lambda sid, key, body: calls.append(("reserve", body)) or [key]
+        mirror.finish_correction.side_effect = lambda keys, accepted: calls.append(("finish", accepted))
+        agent = InterruptControlMixin()
+        agent._executing_tools = True
+        agent.steer = lambda text: calls.append(("agent", text)) or True
+
+        async def while_running(sid, generation, apply):
+            if generation != 7:
+                raise AuthorityRefusal("stale_generation")
+            return apply()
+
+        authority = SimpleNamespace(profile_id=home, epoch=2, authorize=Mock(),
+                                    with_running_generation_async=while_running,
+                                    steer_agent=lambda *args: (agent, False))
+        connection = SimpleNamespace(authority=authority, actor=SimpleNamespace(subject="owner"),
+                                     client={"name": "hermes-desktop", "kind": "desktop"})
+        ref = SessionRef(home, "room")
+        async def call(verb="redirect", generation=7, target=ref):
+            handler = controls.handlers(connection)["session." + verb]
+            return await handler(target, {"session_id": target.session_id, "execution_generation": generation,
+                                          "text": "mid-turn correction"})
+
+        original = controls.correct
+        with patch.object(controls, "person_input_joined"):
+            close = watch_redirects(mirror)
+            try:
+                result = asyncio.run(call())
+                self.assertEqual(result["status"], "redirected")
+                self.assertEqual(calls, [("reserve", "mid-turn correction"), ("agent", "mid-turn correction"),
+                                         ("finish", True)])
+                with self.assertRaises(AuthorityRefusal):
+                    asyncio.run(call(generation=6))
+                self.assertEqual(calls[-2:], [("reserve", "mid-turn correction"), ("finish", False)])
+                agent.steer = lambda text: False
+                self.assertEqual(asyncio.run(call())["status"], "rejected")
+                self.assertEqual(calls[-1], ("finish", False))
+                count = mirror.reserve_correction.call_count
+                asyncio.run(call("steer"))  # also used for hidden setup notes
+                asyncio.run(call(target=SessionRef(home, "another-chat")))
+                connection.actor.subject = "another-owner"
+                asyncio.run(call())
+                connection.actor.subject = "owner"
+                connection.client = {"name": "dingtalk"}
+                asyncio.run(call())
+                self.assertEqual(mirror.reserve_correction.call_count, count)
+            finally:
+                close()
+        self.assertIs(controls.correct, original)
+
     def test_pdf_first_page_and_original_share_the_prompt_without_adding_a_vision_input(self):
         from PIL import Image
         from agent.context_references import format_reference_value

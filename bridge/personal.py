@@ -140,14 +140,45 @@ class PersonalMirror:
                 first = 4000
             else:
                 first = 0
-            # Keep the visible human text. Each part of an oversized prompt has a stable ID.
-            for offset in range(first, len(text), 4000):
-                body = text[offset:offset + 4000]
-                if body.strip():
-                    con.execute("INSERT OR IGNORE INTO outgoing(local_key,kind,body) VALUES (?,'user',?)",
-                                (f"{sid}/{admission}/{offset}", body))
+            self._queue_user_text(con, f"{sid}/{admission}", text, first=first)
         if rows:
             con.execute("UPDATE cursor SET seq=? WHERE id=1", (rows[-1][0],))
+
+    @staticmethod
+    def _queue_user_text(con, key, text, *, first=0, state="ready", next_try=0):
+        keys = []
+        for offset in range(first, len(text), 4000):
+            body = text[offset:offset + 4000]
+            if body.strip():
+                part_key = f"{key}/{offset}"
+                entry = con.execute("INSERT OR IGNORE INTO outgoing(local_key,kind,body,state,next_try) "
+                                    "VALUES (?,'user',?,?,?)", (part_key, body, state, next_try))
+                if entry.rowcount:
+                    keys.append(part_key)
+        return keys
+
+    def reserve_correction(self, sid, key, text):
+        if self.resolve_chat()[0] != sid:
+            return []
+        with self.db() as con:
+            con.execute("BEGIN IMMEDIATE")
+            self.capture(sid, con)
+            # Reserve its position before the agent can produce the next reply.
+            # An interrupted process cannot prove acceptance. Let later traffic
+            # proceed once the reservation expires, retaining its evidence.
+            return self._queue_user_text(con, key, text, state="awaiting-correction", next_try=time.time() + 60)
+
+    def finish_correction(self, keys, accepted):
+        if not keys:
+            return
+        pending = " WHERE local_key=? AND state IN ('awaiting-correction','correction-unknown')"
+        with self.db() as con:
+            if accepted is False:
+                con.executemany("DELETE FROM outgoing" + pending, [(key,) for key in keys])
+            else:
+                state = "ready" if accepted else "correction-unknown"
+                con.executemany("UPDATE outgoing SET state=?,next_try=0" + pending, [(state, key) for key in keys])
+        self.wake.set()
 
     def _queue_images(self, con, key, caption, attachment):
         try:
@@ -413,11 +444,14 @@ class PersonalMirror:
             if time.monotonic() >= self.next_pick_cleanup:
                 con.execute("DELETE FROM selected_files WHERE selected_at<?", (time.time() - 7 * 86400,))
                 self.next_pick_cleanup = time.monotonic() + 3600
+            con.execute("UPDATE outgoing SET state='correction-unknown',next_try=0 "
+                        "WHERE state='awaiting-correction' AND next_try<=?", (time.time(),))
             self.capture(sid, con)
         self.settle_callbacks()
         with self.db() as con:
-            row = con.execute("SELECT * FROM outgoing WHERE state IN ('ready','sending','checking') ORDER BY seq LIMIT 1").fetchone()
-        if row and row["next_try"] <= time.time():
+            row = con.execute("SELECT * FROM outgoing WHERE state IN ('ready','sending','checking','awaiting-correction') "
+                              "ORDER BY seq LIMIT 1").fetchone()
+        if row and row["state"] != "awaiting-correction" and row["next_try"] <= time.time():
             self.deliver(row)
             return True
         return False

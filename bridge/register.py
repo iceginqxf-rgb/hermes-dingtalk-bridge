@@ -11,7 +11,7 @@ import urllib.request
 from contextlib import closing
 from pathlib import Path
 
-from . import bot_media, file_hooks, files, images, pairing, speech
+from . import bot_media, corrections, file_hooks, files, images, pairing, speech
 from .personal import PersonalMirror
 
 log = logging.getLogger("hermes.dingtalk_bridge")
@@ -94,6 +94,7 @@ class Bridge:
         self.token_expiry = 0
         self.in_gateway = os.environ.get("_HERMES_GATEWAY") == "1"
         self.close_picker = None
+        self.close_redirects = None
         self.stream_adapter = None
         self.close_stream = None
         self.next_stream_check = 0
@@ -113,6 +114,7 @@ class Bridge:
                                            prepare_bot_file=lambda part: bot_media.prepare_file(self.token(), part),
                                            send_bot_file=self.send_robot_message, refresh_stream=self.refresh_stream)
             if self.in_gateway:
+                self.close_redirects = corrections.watch_redirects(self.personal)
                 if binding.get("sync_files"):
                     self.close_picker = file_hooks.watch_picker(self.personal)
                     self.refresh_stream()
@@ -136,6 +138,8 @@ class Bridge:
                 self.personal.close()
             if self.close_picker:
                 self.close_picker()
+            if self.close_redirects:
+                self.close_redirects()
             if self.close_stream:
                 self.close_stream()
 
