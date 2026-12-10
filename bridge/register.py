@@ -11,7 +11,7 @@ import urllib.request
 from contextlib import closing
 from pathlib import Path
 
-from . import bot_media, images, pairing, speech
+from . import bot_media, file_hooks, files, images, pairing, speech
 from .personal import PersonalMirror
 
 log = logging.getLogger("hermes.dingtalk_bridge")
@@ -54,6 +54,10 @@ class Bridge:
         self.access_token = None
         self.token_expiry = 0
         self.in_gateway = os.environ.get("_HERMES_GATEWAY") == "1"
+        self.close_picker = None
+        self.stream_adapter = None
+        self.close_stream = None
+        self.next_stream_check = 0
 
     def activate(self):
         if self.personal or self.stop.is_set():
@@ -66,8 +70,13 @@ class Bridge:
                 return None
             self.personal = PersonalMirror(self.home, binding, self.target, self.send_bot, self.admit_native,
                                            log.info, speech=speech, prepare_images=self.prepare_images,
-                                           upload_bot_image=lambda mime, data: bot_media.upload(self.token(), mime, data))
+                                           upload_bot_image=lambda mime, data: bot_media.upload(self.token(), mime, data),
+                                           prepare_bot_file=lambda part: bot_media.prepare_file(self.token(), part),
+                                           send_bot_file=self.send_robot_message, refresh_stream=self.refresh_stream)
             if self.in_gateway:
+                if binding.get("sync_files"):
+                    self.close_picker = file_hooks.watch_picker(self.personal)
+                    self.refresh_stream()
                 self.personal.start()
             return self.personal
 
@@ -86,6 +95,30 @@ class Bridge:
         with self.lock:
             if self.personal:
                 self.personal.close()
+            if self.close_picker:
+                self.close_picker()
+            if self.close_stream:
+                self.close_stream()
+
+    def refresh_stream(self):
+        if (not self.in_gateway or not self.personal.binding.get("sync_files") or self.stop.is_set()
+                or time.monotonic() < self.next_stream_check):
+            return
+        self.next_stream_check = time.monotonic() + 3
+        published = getattr(self.ctx._manager, "_gateway_message_injector", None)
+        runner = self.gateway or (published[0] if published else None)
+        if runner is None:
+            return
+        from hermes_constants import get_default_hermes_root
+        profile = None if self.home == get_default_hermes_root() else self.home.name
+        adapter = next((adapter for platform, adapter in runner._adapters_for_profile(profile).items()
+                        if _value(platform) == "dingtalk"), None)
+        if adapter is self.stream_adapter or not hasattr(adapter, "_extract_text"):
+            return
+        if self.close_stream:
+            self.close_stream()
+        self.stream_adapter = adapter
+        self.close_stream = file_hooks.watch_stream(adapter, self.personal)
 
     def target(self):
         b = self.personal.binding
@@ -109,17 +142,19 @@ class Bridge:
         return self.access_token
 
     def send_bot(self, text):
+        return all(self.send_robot_message("sampleMarkdown", message) for message in _markdown_messages(text))
+
+    def send_robot_message(self, msg_key, message):
         b = self.personal.binding
         uid = b["staff_id"]
         try:
-            for message in _markdown_messages(text):
-                resp = _post("https://api.dingtalk.com/v1.0/robot/oToMessages/batchSend", {
-                    "robotCode": b["robot_code"], "userIds": [uid], "msgKey": "sampleMarkdown",
-                    "msgParam": json.dumps(message, ensure_ascii=False)
-                }, {"x-acs-dingtalk-access-token": self.token()})
-                if not resp.get("processQueryKey") or any(uid in (resp.get(k) or []) for k in
-                       ("flowControlledStaffIdList", "invalidStaffIdList", "filteredStaffIdList")):
-                    return False
+            resp = _post("https://api.dingtalk.com/v1.0/robot/oToMessages/batchSend", {
+                "robotCode": b["robot_code"], "userIds": [uid], "msgKey": msg_key,
+                "msgParam": json.dumps(message, ensure_ascii=False)
+            }, {"x-acs-dingtalk-access-token": self.token()})
+            if not resp.get("processQueryKey") or any(uid in (resp.get(k) or []) for k in
+                   ("flowControlledStaffIdList", "invalidStaffIdList", "filteredStaffIdList")):
+                return False
         except Exception as exc:
             log.warning("DingTalk robot delivery unconfirmed (%s)", type(exc).__name__)
             return False
@@ -132,6 +167,13 @@ class Bridge:
                            {"x-acs-dingtalk-access-token": self.token()})
             return result["downloadUrl"]
 
+        if sources and isinstance(sources[0], dict):
+            regular = [s for s in sources if s["kind"] != "image"]
+            staged = iter(files.stage_incoming(self.personal, message_id, regular,
+                          lambda mid, src, tmp, i: files.download_member(self.personal, mid, src, tmp, i, resolve_code)))
+            photo_codes = [s["code"] for s in sources if s["kind"] == "image"]
+            photos = iter(self.prepare_images(message_id, photo_codes) if photo_codes else ())
+            return [dict(next(photos), kind="image") if s["kind"] == "image" else next(staged) for s in sources]
         return images.stage_incoming(self.home, message_id, sources, resolve_code,
                                      lambda mid: images.recover_from_dws(self.personal, mid))
 
@@ -167,7 +209,8 @@ class Bridge:
                                          frozenset({"session:submit"}), "dingtalk-bridge")
                     payload = {"text": TAG + text, "client": {"name": "dingtalk"}}
                     if attachments:
-                        payload.update(await asyncio.to_thread(images.prompt_fields, TAG + text, attachments))
+                        fields = files.prompt_fields if attachments[0].get("kind") else images.prompt_fields
+                        payload.update(await asyncio.to_thread(fields, TAG + text, attachments))
                     request = Submission(identity, SessionRef(authority.profile_id, sid), payload, "queue")
                     await authority.submit(actor, request)
             return True
@@ -192,7 +235,13 @@ class Bridge:
         if not personal.owns(src, raw):
             return None
         sources = images.incoming_sources(event)
-        if sources is None or (sources and personal.binding.get("sync_images") is not True) or (not sources and not text.strip()):
+        if sources is None and personal.binding.get("sync_files") is True:
+            sources = files.incoming(raw)
+            if sources and not personal.binding.get("sync_images"):
+                sources = [s for s in sources if s["kind"] != "image"] or None
+        if sources and isinstance(sources[0], str) and not personal.binding.get("sync_images"):
+            return None
+        if sources is None or (not sources and not text.strip()):
             return None
         if mid == personal.binding.get("pair_message_id"):
             return {"action": "skip", "reason": "pairing-confirmed"}
