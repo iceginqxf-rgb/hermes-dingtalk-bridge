@@ -1,7 +1,9 @@
 """Check the selected-file boundary, native DM receipts, and stable staged attachments."""
 import asyncio
 import json
+import shutil
 import sqlite3
+import subprocess
 import tempfile
 import time
 import unittest
@@ -9,7 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from bridge import bot_media, file_hooks, files
+from bridge import bot_media, file_hooks, files, pdf_preview
 from bridge.personal import PersonalMirror
 from bridge.register import Bridge
 
@@ -94,6 +96,56 @@ class FileTraffic(unittest.TestCase):
         self.assertEqual([(Path(s["path"]).name, Path(s["path"]).read_bytes()) for s in stored],
                          [("voice.mp3", b"ID3audio"), ("a.pdf", b"%PDF-1.4")])
         self.assertEqual(Path(stored[1]["path"]).stat().st_mode & 0o777, 0o600)
+
+    @unittest.skipUnless(pdf_preview.renderer(), "PDFKit or pdftoppm required")
+    def test_pdf_cover_keeps_the_selected_original_and_survives_duplicate_delivery(self):
+        fixture = Path(__file__).parent / "fixtures" / "two-pages.pdf"
+        def download(mid, src, tmp, i):
+            return Path(shutil.copyfile(fixture, tmp / "download")), "报告 01.PDF"
+        sources = [{"kind": "file", "name": "报告 01.PDF"}]
+        [part] = files.stage_incoming(self.mirror, "incoming-pdf", sources, download)
+        self.assertEqual(Path(part["path"]).read_bytes(), fixture.read_bytes())
+        cover = Path(part["cover"])
+        self.assertEqual(cover.stat().st_mode & 0o777, 0o600)
+        self.assertTrue(cover.read_bytes().startswith(b"\xff\xd8\xff"))
+        self.assertEqual(cover.parent.parent, Path(part["path"]).parent)
+        with patch.object(pdf_preview.subprocess, "run", side_effect=AssertionError):
+            again = files.stage_incoming(self.mirror, "incoming-pdf", sources, Mock(side_effect=AssertionError))
+        self.assertEqual(again, [part])
+
+    @unittest.skipUnless(pdf_preview.renderer(), "PDFKit or pdftoppm required")
+    def test_two_unnamed_pdfs_keep_separate_originals_and_covers(self):
+        fixtures = Path(__file__).parent / "fixtures"
+
+        def download(mid, source, directory, index):
+            fixture = fixtures / ("two-pages.pdf", "locked.pdf")[index]
+            return Path(shutil.copyfile(fixture, directory / "download")), "attachment"
+
+        parts = files.stage_incoming(self.mirror, "two-pdfs", [{"kind": "file"}] * 2, download)
+        self.assertEqual([Path(p["path"]).name for p in parts], ["attachment.pdf", "attachment.pdf"])
+        self.assertNotEqual(parts[0]["path"], parts[1]["path"])
+        self.assertEqual(Path(parts[0]["cover"]).parent.parent, Path(parts[0]["path"]).parent)
+        self.assertNotIn("cover", parts[1])
+        self.assertEqual(Path(parts[1]["path"]).read_bytes(), (fixtures / "locked.pdf").read_bytes())
+
+    def test_optional_cover_failure_keeps_the_pdf(self):
+        fixtures = Path(__file__).parent / "fixtures"
+        path = self.home / "input.pdf"
+        for name in ("locked.pdf", "two-pages.pdf"):
+            shutil.copyfile(fixtures / name, path)
+            original = path.read_bytes()
+            if name == "locked.pdf":
+                self.assertIsNone(pdf_preview.first_page(path))
+            with patch.object(pdf_preview, "renderer", return_value=None):
+                self.assertIsNone(pdf_preview.first_page(path))
+            with patch.object(pdf_preview, "renderer", return_value="pdftoppm"), \
+                 patch.object(pdf_preview.subprocess, "run", side_effect=subprocess.TimeoutExpired("pdftoppm", 8)):
+                self.assertIsNone(pdf_preview.first_page(path))
+            self.assertEqual(path.read_bytes(), original)
+        path.write_bytes(b"this is not a PDF")
+        with patch.object(pdf_preview.subprocess, "run", side_effect=AssertionError):
+            self.assertIsNone(pdf_preview.first_page(path))
+        self.assertFalse((self.home / ".preview" / "page-1.jpg").exists())
 
     def test_adapter_preserves_dm_and_leaves_other_senders_alone(self):
         adapter = SimpleNamespace(_extract_text=lambda raw: "")

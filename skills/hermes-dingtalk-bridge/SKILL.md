@@ -18,7 +18,8 @@ description: 维护已配对的 Hermes Bot Chat 与钉钉原生私聊。用于�
 | 图文缺图，或纯图片没有进入 Bot Chat | 用 `status` 核对图片同步开关。Hermes 出站查 `attachments_v1.media` 和 `outgoing.state`，`media-unavailable` 表示图片缺失、超限或校验失败。入站查 `deferred.image_error` 及待下载数，核实机器人下载权限和绑定用户对该条消息的资源读取权限。用回执和文件哈希验一张新测试图 |
 | 机器人发图后钉钉只看到本机路径 | 确认已加载 v1.2 或更新版本且已开启图片同步。查 `outgoing.kind='bot-media'`、状态和尝试次数。媒体上传连续失败四次会留下 `media-unavailable`。若已进入 `bot-in-flight` 或 `bot-unknown`，先查看原生私聊中是否已有该图片，再决定是否补发 |
 | 语音、视频或文件缺失 | 用 `status` 核对附件开关。Hermes 出站查 `file.attach` 选择回执和 `file_outbox`，钉钉入站查对应消息的 `resourceRefs` 和所属 profile 的 `attachments/dingtalk-bridge/`。机器人发送查 `bot-attachment`。以接收方打开的文件、发送者和 SHA-256 验证 |
-| 钉钉附件已到，Mac 气泡里只显示本机长路径 | 核对旧消息的配文和附件引用顺序。用[桌面附件兼容步骤](../../desktop/README.md#钉钉附件在会话中的显示)更新实际使用的桌面构建，重新打开原会话，实测播放原音视频并预览原 PDF |
+| 新到的 PDF 缺首页 | 核对文件同步开关、已载入的桥接版本（v1.4 起）、`doctor` 的渲染器和原 PDF 能否免密码打开。文件槽中应有原件和 `.preview/page-1.jpg`，同一次提交应有两个前置文件引用。用[离线桌面回放](../../desktop/README.md#在未打补丁的桌面上回放-pdf)同时检查缩略图、原件和条数 |
+| 旧消息的附件只显示长路径 | 核对该记录的配文与引用顺序。需要旧记录的附件行或文档右侧预览时，参见[可选桌面补丁](../../desktop/README.md#钉钉附件在会话中的显示) |
 | 公开发言少了或样式不对 | 查目标 profile 的 `display.interim_assistant_messages` 和 `display.show_commentary`、`speech_cursor` 以及 `kind=bot` 记录。最终答复应跟在已提交的可见中间段后。验证 `sampleMarkdown` 在实际客户端的排版 |
 | 网关重启后只进不出 | 检查实际网关系统用户能否运行绑定的 DWS、读取其授权；检查 `plugins.entries.dingtalk-bridge.allow_gateway_injection` 和网关日志中的 `hermes.dingtalk_bridge`。归档的会话需要恢复原会话或有计划地重新配对 |
 
@@ -44,6 +45,8 @@ SQL
 - 若需以本人身份发新的实测消息，用用户同意的账号、目标私聊和条数。已有真实回执能解释当前问题时，直接沿用。
 
 ## 暂停、升级和回退
+
+先按[插件与宿主改动清单](../../desktop/README.md#哪些功能需要改-hermes)验收新版本。新 PDF 的渲染和投递归桥接插件维护。桌面实时气泡与旧记录的兼容需求分别判断。
 
 1. 先看当前绑定和待确认队列。等活跃投递完成后，用目标 profile 的 `hermes plugins disable dingtalk-bridge` 暂停；命名 profile 在 `hermes` 后加 `-p <名字>`。查看 CLI 的热重载结果，必要时按当前部署约定重载服务。
 2. 升级前在 profile 私有目录备份原 `plugins/dingtalk-bridge/` 和 `plugin-data/dingtalk-bridge/`。运行中的 SQLite 账本用 SQLite 备份 API 或 `.backup`；已完全停用的实例也可以整体备份数据目录。绑定和授权材料保留在本机。

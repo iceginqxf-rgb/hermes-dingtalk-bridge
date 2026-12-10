@@ -209,6 +209,12 @@ class Bridge:
                                          frozenset({"session:submit"}), "dingtalk-bridge")
                     payload = {"text": TAG + text, "client": {"name": "dingtalk"}}
                     if attachments:
+                        # An immutable DM may be retried across an upgrade or after its cover
+                        # renderer becomes available. A committed turn already owns this receipt.
+                        prior = authority.persistence.admissions.find(principal_id=actor.subject,
+                                                                     session_id=sid, request_id=identity)
+                        if prior is not None:
+                            return True
                         fields = files.prompt_fields if attachments[0].get("kind") else images.prompt_fields
                         payload.update(await asyncio.to_thread(fields, TAG + text, attachments))
                     request = Submission(identity, SessionRef(authority.profile_id, sid), payload, "queue")

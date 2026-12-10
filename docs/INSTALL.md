@@ -115,6 +115,8 @@ python3 setup_bridge.py --home "$bridge_home" status
 
 在 Hermes 使用附件选择器，在钉钉使用原生聊天框。机器人可以用一行 `MEDIA:/完整路径/文件名` 回复文件，有空格时给路径加双引号。单件最多 20 MiB。网关有 FFmpeg 时，机器人能发原生语音和带预览的 H.264 MP4，其他格式可以作为文件投递。运行 `files off` 并重载可以关闭新增附件同步。
 
+**钉钉发来的 PDF** 在 v1.4 起随文件同步自动生成首页。macOS 网关自带 PDFKit。Linux 网关用 `pdftoppm`，Debian / Ubuntu 的软件包名为 `poppler-utils`。运行 `doctor` 可查看网关使用的渲染器。已有配对且已开启文件同步的用户只需升级桥接。加密或无法渲染的 PDF 仍可点开原件。
+
 ## 7. 三个方向的验收
 
 1. 在钉钉发「第一条同步验收，请等几秒再回复」。盯住已打开的 Hermes 会话正文，确认 **用户气泡先出现**，再看机器人的首句和最终回复。上一轮尚在运行时，新消息先排队，等轮到它再看气泡。
@@ -123,7 +125,8 @@ python3 setup_bridge.py --home "$bridge_home" status
    另外让机器人在回复里用 Hermes 的 `MEDIA:` 图片指令发一张测试图。核对钉钉的发送者是机器人，正文里看得到同一张图，前后配文顺序正确。
 4. 如使用 iOS，在手机打开相同 Bot Chat 确认收发。若要验公开进度和 Markdown，请让 bot 在一次工具操作前说一句公开说明，最后回复一个小标题和两行列表。照原 profile 设置检查哪些发言可见。
 5. 用无私人内容的短音频、短视频和文档，从 Hermes、钉钉和机器人各发一轮。核对发送者、附件数和内容，点开语音和视频，再下载文档比较文件哈希。每条钉钉用户消息只应在 Hermes 开启一轮。
-6. 若 Mac 仍要等到回答完成才出现用户气泡，检查桌面版本及对应补丁。如果钉钉附件已到但只显示长路径，用桌面附件补丁后重新打开原消息，点播音视频并打开 PDF 预览。若卡在发送或出现重复，查看发送账本状态。[桌面兼容步骤](../desktop/README.md) · [维护技能](../skills/hermes-dingtalk-bridge/SKILL.md)
+6. PDF 选一份两页内容不同的测试件。确认 Hermes 同一条用户消息内出现第一页缩略图，点文件入口能翻到第二页，上一轮回执或重复回调不会多出一条。也可以先用离线回放验收原版桌面组件。[离线 PDF 验收](../desktop/README.md#在未打补丁的桌面上回放-pdf)
+7. 若 Mac 总是等到回答完成才出现用户气泡，再核对实时气泡补丁。只有旧记录显示长路径或需要右侧文档卡时，才评估附件兼容补丁。若卡在发送或出现重复，查看发送账本状态。[宿主改动清单](../desktop/README.md#哪些功能需要改-hermes) · [维护技能](../skills/hermes-dingtalk-bridge/SKILL.md)
 
 从 v1.0 升级的现有绑定沿用原来的文字范围。按[维护步骤](../skills/hermes-dingtalk-bridge/SKILL.md)升级源码并保留账本。用户同意同步其图片后，运行 `python3 setup_bridge.py --home "$bridge_home" images on`，再重载该 profile 的桥接。改用 `images off` 并重载可恢复文字范围。新配对默认包含图片。
 
