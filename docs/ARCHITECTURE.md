@@ -48,6 +48,8 @@ flowchart LR
 
 `post_llm_call` 将同一轮已落库的中间段先入队，最终答复随后入队。机器人用应用凭据向已配对员工发送 `sampleMarkdown`。长文按 UTF-8 大小和 Markdown 结构分块，尽量保留表头和代码围栏。钉钉客户端负责最终排版。[机器人发送 API](https://open.dingtalk.com/document/development/chatbots-send-one-on-one-chat-messages-in-batches)
 
+启用图片同步后，中间发言和最终答复中的本机 `MEDIA:` 图片沿用 Hermes 的投递路径校验与代码示例过滤。入队时保存图片字节和它在配文中的位置，每张上限为 10 MiB，每段回复合计 40 MiB。轮到发送时用机器人应用凭据上传图片，优先使用已核实可读取的钉钉图片地址，其他情况使用钉钉支持的媒体 ID。配文与图片按原顺序进入同一份 Markdown。网关重启或原文件被清理后仍可使用队列副本，发送成功后清除副本。缺失或无法读取的图片在对应位置显示提示。[钉钉 Stream 常见问题](https://opensource.dingtalk.com/developerpedia/docs/learn/stream/faq/)
+
 ## 投递和故障边界
 
 | 情况 | 行为 |

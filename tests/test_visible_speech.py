@@ -76,6 +76,7 @@ class PublicSpeechTest(unittest.TestCase):
         self.speak(2, "model-facing draft", tools=True, items=sidecar)
         self.mirror.tick()
         self.assertEqual(self.sent, ["公开发言"])
+
         self.config.return_value["display"]["show_commentary"] = False
         self.speak(3, "disabled", tools=True, items=sidecar)
         self.speak(4, "disabled ordinary commentary", tools=True)
@@ -88,8 +89,27 @@ class PublicSpeechTest(unittest.TestCase):
         self.mirror.tick()
         self.assertEqual(self.sent, ["公开发言"])
 
+    def test_interim_image_is_forwarded_by_the_robot_once(self):
+        from bridge import bot_media
+        self.binding["sync_images"] = True
+        self.mirror.upload_bot_image = Mock(return_value="@progress")
+        with patch.object(bot_media, "capture", return_value=(["", 0, ""], [("image/png", b"fixture")])):
+            self.speak(2, "MEDIA:/result.png", tools=True)
+            self.mirror.queue_reply("sid", "turn", "最终说明")
+        self.mirror.tick()
+        self.mirror.tick()
+        self.assertEqual(self.sent, ["![图片](@progress)", "最终说明"])
+
 
 class MarkdownTest(unittest.TestCase):
+    def test_image_next_to_long_unspaced_text_survives_chunking(self):
+        from bridge.bot_media import render
+        url = "https://static.dingtalk.com/media/example_640_360.png"
+        for count in range(3910, 3990, 3):
+            text = render(["a" * count, 0, "b" * 440], [url])
+            chunks = list(bridge._markdown_messages(text))
+            self.assertEqual(sum(part["text"].count(f"![图片]({url})") for part in chunks), 1)
+
     def test_unchanged_short_document_and_empty_first_header(self):
         text = "开头\n\n## 结果\n\n| | 原先 | 现在 |\n| --- | --- | --- |\n| 速度 | 200 | **241** |\n\n尾段"
         self.assertEqual(list(bridge._markdown_messages(text)), [{"title": "开头", "text": text}])

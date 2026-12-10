@@ -17,7 +17,7 @@ from bridge import pairing
 from bridge.pairing import SetupError
 
 PLUGIN = "dingtalk-bridge"
-FILES = ("__init__.py", "plugin.yaml", "images.py", "pairing.py", "personal.py", "register.py", "speech.py")
+FILES = ("__init__.py", "plugin.yaml", "bot_media.py", "images.py", "pairing.py", "personal.py", "register.py", "speech.py")
 SOURCE = Path(__file__).resolve().parent / "bridge"
 SCHEMA = {
     "sessions": "id session_key source created_source chat_type archived",

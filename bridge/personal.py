@@ -11,12 +11,13 @@ import uuid
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-from . import images
+from . import bot_media, images
 from .pairing import human_text
 
 
 class PersonalMirror:
-    def __init__(self, home, binding, resolve_chat, send_bot, inject, log, *, speech=None, prepare_images=None):
+    def __init__(self, home, binding, resolve_chat, send_bot, inject, log, *, speech=None, prepare_images=None,
+                 upload_bot_image=None):
         self.home = Path(home)
         self.binding = binding
         self.resolve_chat = resolve_chat
@@ -24,6 +25,7 @@ class PersonalMirror:
         self.inject = inject
         self.log = log
         self.prepare_images = prepare_images
+        self.upload_bot_image = upload_bot_image
         self.speech = speech
         self.root = self.home / "plugin-data" / "dingtalk-bridge"
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -95,7 +97,7 @@ class PersonalMirror:
             src.execute("BEGIN")
             self._capture_prompts(sid, con, src)
             if self.speech is not None:
-                self.speech.capture(self.home, sid, src, con)
+                self.speech.capture(self.home, sid, src, con, self._queue_bot)
 
     def _capture_prompts(self, sid, con, src):
         """The Desktop admission is durable before the model starts, even for a queued turn."""
@@ -145,14 +147,26 @@ class PersonalMirror:
                                  enumerate(parts[start:start + images.DWS_IMAGE_BATCH])])
         return True
 
+    def _queue_bot(self, con, key, text):
+        entry = con.execute("INSERT OR IGNORE INTO outgoing(local_key,kind,body) VALUES (?,'bot',?)", (key, text))
+        if not entry.rowcount or "media:" not in text.lower():
+            return
+        chunks, parts = bot_media.capture(self.home, self.binding, text)
+        if parts:
+            con.executemany("INSERT INTO image_outbox VALUES (?,?,?,?)",
+                            [(entry.lastrowid, i, mime, data) for i, (mime, data) in enumerate(parts)])
+            con.execute("UPDATE outgoing SET kind='bot-media',body=? WHERE seq=?",
+                        (json.dumps(chunks, ensure_ascii=False), entry.lastrowid))
+        elif chunks != [text]:
+            con.execute("UPDATE outgoing SET body=? WHERE seq=?", ("".join(chunks), entry.lastrowid))
+
     def queue_reply(self, sid, turn, text):
         if not text or not text.strip() or not turn:
             return
         with self.db() as con:
             con.execute("BEGIN IMMEDIATE")
             self.capture(sid, con)
-            con.execute("INSERT OR IGNORE INTO outgoing(local_key,kind,body) VALUES (?,'bot',?)",
-                        (f"{sid}/reply/{turn}", text))
+            self._queue_bot(con, f"{sid}/reply/{turn}", text)
         self.wake.set()
 
     def callback(self, message_id, text, sources=None):
@@ -227,14 +241,32 @@ class PersonalMirror:
 
     def deliver(self, row):
         seq = row["seq"]
-        if row["kind"] == "bot":
+        if row["kind"] in ("bot", "bot-media"):
+            body = row["body"]
+            if row["kind"] == "bot-media":
+                with self.db() as con:
+                    parts = con.execute("SELECT mime,data FROM image_outbox WHERE seq=? ORDER BY part", (seq,)).fetchall()
+                try:
+                    sources = [self.upload_bot_image(mime, data) for mime, data in parts]
+                    body = bot_media.render(json.loads(body), sources)
+                except Exception as exc:
+                    # An upload cannot create a chat message. Retry it before entering bot-in-flight.
+                    attempt = row["attempts"] + 1
+                    with self.db() as con:
+                        con.execute("UPDATE outgoing SET state=?,attempts=?,next_try=?,error=? WHERE seq=?",
+                                    ("ready" if attempt < 4 else "media-unavailable", attempt,
+                                     time.time() + 2 ** attempt, type(exc).__name__, seq))
+                    self.log(f"personal: robot image upload seq={seq} attempt={attempt} ({type(exc).__name__})")
+                    return
             # batchSend has no personal idempotency key. Never blindly replay an ambiguous robot post.
             with self.db() as con:
                 con.execute("UPDATE outgoing SET state='bot-in-flight' WHERE seq=?", (seq,))
-            ok = self.send_bot(row["body"])
+            ok = self.send_bot(body)
             with self.db() as con:
-                con.execute("UPDATE outgoing SET state=?,body=CASE WHEN ? THEN '' ELSE body END WHERE seq=?",
+                con.execute("UPDATE outgoing SET state=?,body=CASE WHEN ? THEN '' ELSE body END,error=NULL WHERE seq=?",
                             ("sent" if ok else "bot-unknown", bool(ok), seq))
+                if ok and row["kind"] == "bot-media":
+                    con.execute("DELETE FROM image_outbox WHERE seq=?", (seq,))
             self.log(f"personal: robot reply seq={seq} {'delivered' if ok else 'unconfirmed'}")
             return
 
