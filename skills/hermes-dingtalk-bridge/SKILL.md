@@ -1,6 +1,6 @@
 ---
 name: hermes-dingtalk-bridge
-description: 维护已配对的 Hermes Bot Chat 与钉钉原生私聊。用于排查用户气泡晚到、个人身份或 Markdown 异常、重复投递，以及网关或桌面升级后的验收与回退。
+description: 维护已配对的 Hermes Bot Chat 与钉钉原生私聊。用于排查用户气泡晚到、图片缺失、个人身份或 Markdown 异常、重复投递，以及网关或桌面升级后的验收与回退。
 ---
 
 # 钉钉桥接维护
@@ -15,6 +15,7 @@ description: 维护已配对的 Hermes Bot Chat 与钉钉原生私聊。用于�
 | 配对等待 Hermes | 本人是否在指定 Bot Chat 用原生输入框单发口令，是否过期。检查 `finish` 的结果；它要求一个明确的本地会话及 principal |
 | 钉钉已发，桌面用户气泡晚到 | 定位 `session_admissions`。由当前 profile 的 session authority 调用 `submit` 后，活动轮应在 `session.info` 中出现 `status=started`、`automation=false`、`client.name=dingtalk` 和匹配的执行代次。若仍是 `queued`，先看上一轮。若已经开始，检查实际运行的桌面构建和会话恢复路径 |
 | 钉钉里出现两轮，或本人发言变成机器人头像 | 查 `outgoing` 的 `kind=user`、DWS 当前绑定账号和发送回执。用 `openMessageId` 关联 `deferred` 回调。相同文本可能确实由人发送了两次。核实是否还有旧桥接同时工作 |
+| 图文缺图，或纯图片没有进入 Bot Chat | 用 `status` 核对图片同步开关。Hermes 出站查 `attachments_v1.media` 和 `outgoing.state`，`media-unavailable` 表示图片缺失、超限或校验失败。入站查 `deferred.image_error` 及待下载数，核实机器人下载权限和绑定用户对该条消息的资源读取权限。用回执和文件哈希验一张新测试图 |
 | 公开发言少了或样式不对 | 查目标 profile 的 `display.interim_assistant_messages` 和 `display.show_commentary`、`speech_cursor` 以及 `kind=bot` 记录。最终答复应跟在已提交的可见中间段后。验证 `sampleMarkdown` 在实际客户端的排版 |
 | 网关重启后只进不出 | 检查实际网关系统用户能否运行绑定的 DWS、读取其授权；检查 `plugins.entries.dingtalk-bridge.allow_gateway_injection` 和网关日志中的 `hermes.dingtalk_bridge`。归档的会话需要恢复原会话或有计划地重新配对 |
 
@@ -34,7 +35,7 @@ SQL
 
 ## 本地回归与现场验收
 
-- 新环境无需账号即可执行 `python3 -B -m unittest discover -s tests -p 'test_setup.py'` 和 `python3 -B -m unittest discover -s tests -p 'test_personal.py'`。
+- 新环境无需账号即可执行 `python3 -B -m unittest discover -s tests -p 'test_setup.py'` 、`python3 -B -m unittest discover -s tests -p 'test_personal.py'` 和 `python3 -B -m unittest discover -s tests -p 'test_images.py'`。
 - 完整 Python 回归需要在支持版本的 Hermes Python 环境中运行。在桥接仓库根目录将 Hermes 源码加入 `PYTHONPATH`，执行 `python3 -B -m unittest discover -s tests -v`。它使用临时数据库和模拟发送器，验证真实网关提交类型、目标会话、两端配对、回执去重、公开文字过滤和 Markdown 分块。
 - 需要验证桌面时，运行随仓库附带的 `desktop/README.md` 六组测试，然后观察真实聊天正文。记录钉钉发送、本轮开始、用户气泡出现和首句回复出现的时刻。重新打开会话，确认原气泡只有一个。手机端的结果按实际使用的 Hermes iOS 或钉钉客户端分别记录。
 - 若需以本人身份发新的实测消息，用用户同意的账号、目标私聊和条数。已有真实回执能解释当前问题时，直接沿用。

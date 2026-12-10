@@ -11,7 +11,7 @@ import urllib.request
 from contextlib import closing
 from pathlib import Path
 
-from . import pairing, speech
+from . import images, pairing, speech
 from .personal import PersonalMirror
 
 log = logging.getLogger("hermes.dingtalk_bridge")
@@ -63,7 +63,7 @@ class Bridge:
             if binding.get("binding_version") != 1:
                 return None
             self.personal = PersonalMirror(self.home, binding, self.target, self.send_bot,
-                                           self.admit_native, log.info, speech=speech)
+                                           self.admit_native, log.info, speech=speech, prepare_images=self.prepare_images)
             if self.in_gateway:
                 self.personal.start()
             return self.personal
@@ -122,7 +122,17 @@ class Bridge:
             return False
         return True
 
-    def admit_native(self, message_id, text, *, legacy=False):
+    def prepare_images(self, message_id, sources):
+        def resolve_code(code):
+            result = _post("https://api.dingtalk.com/v1.0/robot/messageFiles/download",
+                           {"robotCode": self.personal.binding["robot_code"], "downloadCode": code},
+                           {"x-acs-dingtalk-access-token": self.token()})
+            return result["downloadUrl"]
+
+        return images.stage_incoming(self.home, message_id, sources, resolve_code,
+                                     lambda mid: images.recover_from_dws(self.personal, mid))
+
+    def admit_native(self, message_id, text, *, legacy=False, attachments=None):
         from gateway.session_authorities import authority_for_home
         from gateway.session_contract import SessionActor, SessionRef, Submission
         from gateway.platforms.event import MessageEvent, MessageType
@@ -152,8 +162,10 @@ class Bridge:
                 else:
                     actor = SessionActor(self.personal.binding["principal"], authority.profile_id,
                                          frozenset({"session:submit"}), "dingtalk-bridge")
-                    request = Submission(identity, SessionRef(authority.profile_id, sid),
-                                         {"text": TAG + text, "client": {"name": "dingtalk"}}, "queue")
+                    payload = {"text": TAG + text, "client": {"name": "dingtalk"}}
+                    if attachments:
+                        payload.update(await asyncio.to_thread(images.prompt_fields, TAG + text, attachments))
+                    request = Submission(identity, SessionRef(authority.profile_id, sid), payload, "queue")
                     await authority.submit(actor, request)
             return True
 
@@ -164,25 +176,26 @@ class Bridge:
         if _value(getattr(src, "platform", None)) != "dingtalk" or _value(getattr(src, "chat_type", None)) != "dm":
             return None
         raw = getattr(event, "raw_message", None)
-        if (_value(getattr(event, "message_type", None)) != "text" or getattr(raw, "message_type", None) != "text"
-                or getattr(event, "media_urls", None)):
-            return None
-        text = getattr(event, "text", None)
+        text = getattr(event, "text", None) or ""
         mid = getattr(event, "message_id", None)
-        if not mid or not isinstance(text, str) or not text.strip():
+        if not mid or not isinstance(text, str):
             return None
         personal = self.activate()
         if personal is None:
-            if pairing.observe(self.home, text, src, raw, mid):
+            if (_value(getattr(event, "message_type", None)) == "text" and getattr(raw, "message_type", None) == "text"
+                    and not getattr(event, "media_urls", None) and pairing.observe(self.home, text, src, raw, mid)):
                 return {"action": "skip", "reason": "pairing-confirmed"}
             return None
         if not personal.owns(src, raw):
+            return None
+        sources = images.incoming_sources(event)
+        if sources is None or (sources and personal.binding.get("sync_images") is not True) or (not sources and not text.strip()):
             return None
         if mid == personal.binding.get("pair_message_id"):
             return {"action": "skip", "reason": "pairing-confirmed"}
         if gateway is not None:
             self.gateway = gateway
-        reason = personal.callback(mid, text)
+        reason = personal.callback(mid, text, sources)
         return {"action": "skip", "reason": reason}
 
     def on_interim(self, **kwargs):
