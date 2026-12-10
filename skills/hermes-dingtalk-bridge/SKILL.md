@@ -18,6 +18,7 @@ description: 维护已配对的 Hermes Bot Chat 与钉钉原生私聊。用于�
 | 图文缺图，或纯图片没有进入 Bot Chat | 用 `status` 核对图片同步开关。Hermes 出站查 `attachments_v1.media` 和 `outgoing.state`，`media-unavailable` 表示图片缺失、超限或校验失败。入站查 `deferred.image_error` 及待下载数，核实机器人下载权限和绑定用户对该条消息的资源读取权限。用回执和文件哈希验一张新测试图 |
 | 机器人发图后钉钉只看到本机路径 | 确认已加载 v1.2 或更新版本且已开启图片同步。查 `outgoing.kind='bot-media'`、状态和尝试次数。媒体上传连续失败四次会留下 `media-unavailable`。若已进入 `bot-in-flight` 或 `bot-unknown`，先查看原生私聊中是否已有该图片，再决定是否补发 |
 | 语音、视频或文件缺失 | 用 `status` 核对附件开关。Hermes 出站查 `file.attach` 选择回执和 `file_outbox`，钉钉入站查对应消息的 `resourceRefs` 和所属 profile 的 `attachments/dingtalk-bridge/`。机器人发送查 `bot-attachment`。以接收方打开的文件、发送者和 SHA-256 验证 |
+| 钉钉附件已到，Mac 气泡里只显示本机长路径 | 核对旧消息的配文和附件引用顺序。用[桌面附件兼容步骤](../../desktop/README.md#钉钉附件在会话中的显示)更新实际使用的桌面构建，重新打开原会话，实测播放原音视频并预览原 PDF |
 | 公开发言少了或样式不对 | 查目标 profile 的 `display.interim_assistant_messages` 和 `display.show_commentary`、`speech_cursor` 以及 `kind=bot` 记录。最终答复应跟在已提交的可见中间段后。验证 `sampleMarkdown` 在实际客户端的排版 |
 | 网关重启后只进不出 | 检查实际网关系统用户能否运行绑定的 DWS、读取其授权；检查 `plugins.entries.dingtalk-bridge.allow_gateway_injection` 和网关日志中的 `hermes.dingtalk_bridge`。归档的会话需要恢复原会话或有计划地重新配对 |
 
