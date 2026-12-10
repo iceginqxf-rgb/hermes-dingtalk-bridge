@@ -1,0 +1,212 @@
+"""Exercise the onboarding and runtime entry points against an isolated profile and fake DWS."""
+
+import asyncio
+import io
+import importlib.util
+import json
+import os
+import sqlite3
+import stat
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import setup_bridge as setup
+from bridge import pairing
+from bridge.register import Bridge
+
+
+class Enrollment(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve()
+        self.root = pairing.data_dir(self.home)
+        (self.home / "config.yaml").write_text("{}")
+        (self.home / ".env").write_text("DINGTALK_CLIENT_ID=fixture-bot\nDINGTALK_CLIENT_SECRET=fixture-only\n")
+        self.src = sqlite3.connect(self.home / "state.db")
+        self.addCleanup(self.src.close)
+        self.src.executescript("""
+          CREATE TABLE sessions(id,session_key,source,created_source,chat_type,archived);
+          INSERT INTO sessions VALUES ('room','local:dm:room','local','desktop','dm',0),
+            ('other','local:dm:other','local','desktop','dm',0);
+          CREATE TABLE session_admissions(seq INTEGER PRIMARY KEY,admission_id,principal_id,target_session_id,payload_json);
+          CREATE TABLE messages(id INTEGER PRIMARY KEY,session_id,role,content,display_identity,message_uid,
+            tool_calls,codex_message_items,display_metadata,display_order,active,compacted,display_kind);
+        """)
+        self.dws = self.home / "dws"
+        self.dws.write_text("""#!/usr/bin/env python3
+import sys, json
+args = sys.argv[1:]
+if args[:2] == ['profile','list']:
+    data = {'profiles':[{'profile':'corp:user','corpId':'corp','userId':'user'}]}
+elif args[:3] == ['chat','bot','find']:
+    assert '--profile' in args and args[args.index('--profile')+1] == 'corp:user'
+    data = {'result':{'bots':[{'name':'Example','botOpenDingTalkId':'bot-id'}]}}
+elif args[:2] == ['chat','+conversation-info']:
+    assert '--profile' in args and args[args.index('--open-dingtalk-id')+1] == 'bot-id'
+    data = {'result':{'conversationInfo':{'singleChat':True,'openConversationId':'dm-id'}}}
+else:
+    sys.exit(2)
+print(json.dumps(data))
+""")
+        self.dws.chmod(0o700)
+        self.action("install")
+        self.bridge = Bridge(Mock(), self.home)
+        self.bridge.in_gateway = False
+        self.addCleanup(self.bridge.close)
+
+    def action(self, *args):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            result = setup.main(["--home", str(self.home), "--dws", str(self.dws), *args])
+        self.assertEqual(result, 0)
+        return out.getvalue()
+
+    def begin(self):
+        return self.action("pair", "--bot", "Example").splitlines()[-1]
+
+    def admit(self, text, principal="human", session="room", **extra):
+        payload = {"text": text, "surface_v1": {"client": {"kind": "desktop"}}, **extra}
+        self.src.execute("INSERT INTO session_admissions(admission_id,principal_id,target_session_id,payload_json)"
+                         " VALUES (?,?,?,?)", ("local-" + text, principal, session, json.dumps(payload)))
+        self.src.commit()
+
+    def event(self, text, mid="challenge", *, src=None, raw=None, **fields):
+        source = dict(platform="dingtalk", chat_type="dm", user_id="sender", user_id_alt="user", chat_id="dm-id")
+        message = dict(sender_staff_id="user", sender_corp_id="corp", robot_code="fixture-bot", message_type="text")
+        args = dict(text=text, source=SimpleNamespace(**(source | (src or {}))),
+                    raw_message=SimpleNamespace(**(message | (raw or {}))), message_id=mid, message_type="text")
+        return asyncio.run(self.bridge.on_dispatch(SimpleNamespace(**(args | fields))))
+
+    def pair(self):
+        code = self.begin()
+        self.assertIsNone(self.event("普通新消息"))
+        self.admit(code)
+        self.assertEqual(self.event(code)["reason"], "pairing-confirmed")
+        self.action("finish")
+        return code
+
+    def test_fresh_install_bind_and_bidirectional_text_without_history_replay(self):
+        self.admit("old history")
+        self.assertIn("配置", self.action("doctor"))
+        code = self.pair()
+        self.assertIn("已经完成", self.action("finish"))
+        self.assertEqual(stat.S_IMODE((self.root / "personal.json").stat().st_mode), 0o600)
+        self.assertFalse((self.root / "pairing.json").exists())
+        self.assertEqual(self.event(code)["reason"], "pairing-confirmed")
+        self.assertIsNone(self.event("photo", message_type="photo"))
+        self.assertIsNone(self.event("caption", media_urls=["fixture-media"]))
+        self.assertIsNone(self.event("audio", raw={"message_type": "audio"}))
+        self.assertIsNone(self.event("outsider", src={"user_id": "different"}))
+        self.assertIsNone(self.event("foreign", raw={"sender_corp_id": "other-corp"}))
+        self.assertIsNone(self.event("group", src={"chat_type": "group"}))
+        self.assertEqual(self.event("new DM", "ding-1")["reason"], "personal-native-queued")
+        personal = self.bridge.personal
+        personal.inject = Mock(return_value=True)
+        personal.settle_callbacks()
+        self.assertEqual(self.event("new DM", "ding-1")["reason"], "personal-native-seen")
+        personal.inject.assert_called_once_with("ding-1", "new DM")
+        self.admit("new Desktop prompt")
+        self.admit("other room", session="other")
+        self.admit("image caption", attachments_v1=[{"type":"image"}])
+        self.bridge.on_final("other", "wrong chat", "turn")
+        self.bridge.on_final("room", "answer", "turn")
+        with personal.db() as con:
+            self.assertEqual([tuple(r) for r in con.execute("SELECT kind,body FROM outgoing ORDER BY seq")],
+                             [("user", "new Desktop prompt"), ("bot", "answer")])
+        self.assertIn("配对已完成", self.action("status"))
+        self.src.execute("UPDATE sessions SET archived=1 WHERE id='room'")
+        self.src.commit()
+        self.assertEqual(self.bridge.target(), (None, None))
+
+    def test_wrong_account_robot_chat_and_automation_cannot_enroll(self):
+        code = self.begin()
+        self.assertEqual(self.begin(), code)
+        for attr in ({"src":{"chat_id":"different"}}, {"raw":{"sender_staff_id":"another"}},
+                     {"raw":{"robot_code":"other"}}, {"raw":{"sender_corp_id":"other"}},
+                     {"src":{"platform":"other"}}):
+            self.assertIsNone(self.event(code, **attr))
+        self.assertIsNone(self.event("incorrect"))
+        with self.assertRaises(pairing.SetupError):
+            pairing.finish(self.home)
+        self.event(code)
+        self.admit(code, surface_v1={"client":{"name":"dingtalk"}})
+        self.admit(code, local_automation_v1={"owner":"human"})
+        self.admit(code, display_v1={"kind":"hidden"})
+        with self.assertRaises(pairing.SetupError):
+            pairing.finish(self.home)
+        self.admit(code)
+        self.admit(code, session="other")
+        with self.assertRaises(pairing.SetupError):
+            pairing.finish(self.home)
+        self.assertFalse((self.root / "personal.json").exists())
+
+    def test_expiry_refresh_requires_both_new_confirmations(self):
+        code = self.begin()
+        self.event(code)
+        self.admit(code)
+        with patch("bridge.pairing.time.time", return_value=10**11):
+            with self.assertRaises(pairing.SetupError):
+                pairing.finish(self.home)
+            next_code = self.begin()
+            self.assertNotEqual(code, next_code)
+            self.assertIsNone(self.event(code))
+            self.event(next_code)
+            with self.assertRaises(pairing.SetupError):
+                pairing.finish(self.home)
+
+    def test_installed_plugin_registers_and_pairs_using_its_own_home(self):
+        folder = self.home / "plugins/dingtalk-bridge"
+        name = "installed_bridge_fixture"
+        spec = importlib.util.spec_from_file_location(name, folder / "__init__.py",
+                                                      submodule_search_locations=[str(folder)])
+        plugin = importlib.util.module_from_spec(spec)
+        self.addCleanup(lambda: [sys.modules.pop(k, None) for k in list(sys.modules)
+                                 if k == name or k.startswith(name + ".")])
+        sys.modules[name] = plugin
+        spec.loader.exec_module(plugin)
+        hooks, unload = {}, []
+        ctx = SimpleNamespace(register_hook=hooks.__setitem__, on_unload=unload.append)
+        with patch.dict(os.environ, {"HERMES_HOME":str(self.home / "unrelated"), "_HERMES_GATEWAY":"0"}):
+            plugin.register(ctx)
+        self.addCleanup(unload[0])
+        self.bridge = hooks["pre_gateway_dispatch"].__self__
+        self.assertEqual(self.bridge.home, self.home)
+        self.pair()
+        hooks["post_llm_call"](session_id="room", assistant_response="hello", turn_id="turn")
+        self.assertEqual(self.bridge.target(), ("room", "local:dm:room"))
+        with self.bridge.personal.db() as con:
+            self.assertEqual(con.execute("SELECT body FROM outgoing").fetchone()[0], "hello")
+
+    def test_repeat_install_preserves_files_and_binding(self):
+        self.pair()
+        before = (self.root / "personal.json").read_bytes()
+        self.assertIn("相同版本", self.action("install"))
+        custom = self.home / "plugins/dingtalk-bridge/register.py"
+        custom.write_text("# local customizations")
+        with self.assertRaises(pairing.SetupError):
+            setup.install(self.home)
+        self.assertEqual(custom.read_text(), "# local customizations")
+        self.assertEqual((self.root / "personal.json").read_bytes(), before)
+
+    def test_ambiguous_account_requires_selection_and_group_fails_closed(self):
+        args = SimpleNamespace(dws=str(self.dws), account=None, bot=None, bot_id="bot-id", robot_code=None)
+        accounts = [{"profile":i+":user", "corpId":i, "userId":"user"} for i in ("one","two")]
+        with patch("setup_bridge.query", return_value={"profiles":accounts}):
+            with self.assertRaises(pairing.SetupError):
+                setup.selection(self.home, args)
+        args.account = "two:user"
+        with patch("setup_bridge.query", side_effect=[{"profiles":accounts},{"result":{"conversationInfo":{
+                "singleChat":False,"openConversationId":"group"}}}]):
+            with self.assertRaises(pairing.SetupError):
+                setup.selection(self.home, args)
+
+    def test_shared_gateway_default_credentials_are_not_used_by_other_profile(self):
+        (self.home / ".env").unlink()
+        with patch.dict(os.environ, {"HERMES_HOME":str(self.home / "another"), "DINGTALK_CLIENT_SECRET":"fixture"}):
+            self.assertIsNone(pairing.profile_setting(self.home, "DINGTALK_CLIENT_SECRET"))

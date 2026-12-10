@@ -1,0 +1,114 @@
+# 给安装 bot 的 SOP
+
+目标是让指定用户在一个 Hermes Bot Chat 和自己的钉钉机器人私聊中接续同一段文字对话。机器人应用负责收消息和回复。DWS 的用户 OAuth 授权负责把 Hermes 的文字发成用户本人的钉钉气泡。
+
+## 1. 找准网关和 profile
+
+在**实际运行 Hermes 网关的主机**上，用运行服务的系统账号执行。macOS 或 Linux、Python 3.9+、已有 Hermes 网关是安装条件。先让用户在 Hermes 桌面打开目标 bot 的 Bot Chat，确认手机也连接同一网关和会话。钉钉 Stream 从网关向外建连，这个桥接本身无需新增公网端口、域名或隧道。
+
+克隆本仓库，后面的命令都在仓库根目录运行。
+
+```sh
+git clone https://github.com/iceginqxf-rgb/hermes-dingtalk-bridge.git
+cd hermes-dingtalk-bridge
+hermes profile list
+```
+
+下文的 `h` 表示**管理选中 profile 的 Hermes CLI**。根据上一步的实际结果在当前 shell 选用一段。命名 profile 示例中的 `example` 要换成用户选择的名字。若使用自定义根目录或服务目录，`bridge_home` 指向该实例已有 `config.yaml` 和 `state.db` 的实际路径。
+
+```sh
+# 命名 profile
+bridge_profile=example
+bridge_home="$HOME/.hermes/profiles/$bridge_profile"
+h() { hermes -p "$bridge_profile" "$@"; }
+```
+
+```sh
+# 默认 profile
+bridge_home="${HERMES_HOME:-$HOME/.hermes}"
+h() { hermes -p default "$@"; }
+```
+
+通过 `h plugins list` 和 `h gateway status` 检查既有配置。确认用户选择的是哪一个企业账号和哪一个机器人；遇到重名再询问。该会话未来新发的文字会通过本人身份自动发往该私聊，用户应明确同意这一用途。凭据在本机向导或钉钉授权页输入。
+
+## 2. 接通钉钉机器人
+
+**已有可以私聊的机器人**，核实当前 profile 的 `dingtalk` 适配器、Stream 接收和允许用户范围后直接到第 3 步。复用该应用和机器人。
+
+**从零开始**，安装 Nous Research 发布的 Hermes Labs 适配器，进入向导选 DingTalk，按提示让用户用手机钉钉扫码。Labs 将此插件列为社区维护。较早版本将 DingTalk 内置在 Hermes 中，这类安装要另行核对网关能力。[适配器说明与向导](https://github.com/NousResearch/hermes-labs-plugins/blob/main/dingtalk/README.md)
+
+```sh
+h plugins install dingtalk
+h gateway setup
+```
+
+如果组织需要管理员手工开通，按下面的顺序操作。
+
+1. 在企业内部应用中创建或打开应用，添加「机器人」能力。选择 **Stream 模式**接收消息，在应用版本中设置可见范围包含使用者并发布。[钉钉开发者后台](https://open-dev.dingtalk.com/)
+2. 将应用的 Client ID / Client Secret 用向导保存到目标 profile 的 `.env`。桥接读取 `DINGTALK_CLIENT_ID` 和 `DINGTALK_CLIENT_SECRET`。如果原适配器只在 YAML 的 `extra` 中保存凭据，可在本机通过向导写入同一对值。`DINGTALK_ALLOWED_USERS` 应包含目标员工的 ID，并保留其他原有配置。
+3. 核对机器人具有「企业内机器人发送消息」对应权限，确保机器人能向这位员工发私聊。主动发 Markdown 走此接口，能收到 Stream 回调只验证了接收方向。[机器人单聊发送接口](https://open.dingtalk.com/document/development/chatbots-send-one-on-one-chat-messages-in-batches)
+
+## 3. 授权本人的 DWS CLI
+
+检查 `dws version`。已经安装就复用。需要安装时可选择官方稳定版；已有 npm 环境的机器可以只装 CLI。二进制发行包和 Homebrew 方式见上游说明。[DWS 官方安装方法](https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli#installation)
+
+```sh
+DWS_NO_SKILLS=1 npm install -g dingtalk-workspace-cli
+dws version
+```
+
+在**网关的系统账号**下运行 `dws profile list`。若目标企业账号已授权，直接复用。否则让用户在自己的钉钉账号完成授权。在远程服务器上使用设备码流程。
+
+```sh
+dws auth login            # 本机有浏览器
+# 或者
+dws auth login --device   # SSH / 无头网关
+```
+
+授权需要涵盖本人身份发送消息、查发送回执，以及查询机器人和单聊目标。首次使用出现权限申请时，按 DWS 的授权提示由本人或企业管理员确认。用 `dws profile list` 核对企业与用户。多账号会在配对时显式选择，无需变更其他工具的默认账号。
+
+## 4. 安装桥接到选中的 profile
+
+```sh
+python3 setup_bridge.py --home "$bridge_home" doctor
+python3 setup_bridge.py --home "$bridge_home" install
+h config set plugins.entries.dingtalk-bridge.allow_gateway_injection true
+h plugins enable dingtalk-bridge
+```
+
+`doctor` 会检查数据库字段、DWS 路径和机器人应用凭据是否存在。`install` 只复制桥接所需的六个文件。重跑相同版本会复用，遇到其他版本会保留原目录并提示升级方法。设置的权限用于把已配对用户的输入提交到其 Bot Chat。
+
+查看 `plugins enable` 的输出确认当前网关已载入。若网关未运行，先启动部署中负责这个 profile 的服务。若 CLI 提示需重启，等当前对话完成后按该部署的方式重载或重启**服务此 profile 的网关**；共享网关需考虑其他会话。尚未完成配对时普通钉钉消息继续交给原适配器。
+
+## 5. 两个聊天框各确认一次
+
+将下面的名字改为钉钉中机器人的**准确显示名**。
+
+```sh
+python3 setup_bridge.py --home "$bridge_home" pair --bot '我的机器人'
+```
+
+如果有多个 DWS 账号，在 `pair` 后加 `--account '选中的完整 profile'`。如果机器人重名，在选定的账号下运行 `dws chat bot find --query '显示名' --profile '选中的完整 profile' --format json`，用 `--bot-id '选定的 botOpenDingTalkId'` 替换 `--bot`。这一步只查询并核实私聊。自定义 RobotCode 的应用可加 `--robot-code`。需要指定 CLI 路径时，`--dws /path/to/dws` 放在子命令前。
+
+请用户把输出的 `Hermes 配对 …` **单独作为完整的一条消息**，在以下两个位置各发送一次，顺序随意，有效期 15 分钟。
+
+- 在 Hermes 桌面或 iOS，点进**想同步的那个 Bot Chat**，使用聊天输入框发送。
+- 在钉钉，在**自己与所选机器人**的一对一原生聊天框发送。
+
+安装 bot 随后完成绑定并检查状态。
+
+```sh
+python3 setup_bridge.py --home "$bridge_home" finish
+python3 setup_bridge.py --home "$bridge_home" status
+```
+
+若只收到一边，请补齐对应一边，再运行 `finish`。口令过期再执行 `pair` 获得新口令。两端都核对成功才会开始同步；已有历史消息从当前游标之前跳过。绑定保存的是这一次确认的会话 ID，其他同名 Bot Chat 不会被自动选中。
+
+## 6. 双向验收
+
+1. 在钉钉发「第一条同步验收，请等几秒再回复」。盯住已打开的 Hermes 会话正文，确认 **用户气泡先出现**，再看机器人的首句和最终回复。上一轮尚在运行时，新消息先排队，等轮到它再看气泡。
+2. 从 Hermes 发送另一条短文字；在钉钉应看到**本人头像**和一个新的用户气泡，机器人只回答一轮。重新进入同一会话，确认没有重复气泡。
+3. 如使用 iOS，在手机打开相同 Bot Chat 确认收发。若要验公开进度和 Markdown，请让 bot 在一次工具操作前说一句公开说明，最后回复一个小标题和两行列表。照原 profile 设置检查哪些发言可见。
+4. 若 Mac 仍要等到回答完成才出现用户气泡，检查桌面版本及对应补丁。若卡在发送或出现重复，查看发送账本状态。[桌面兼容步骤](../desktop/README.md) · [维护技能](../skills/hermes-dingtalk-bridge/SKILL.md)
+
+请用户亲自发验收消息，或按用户明确授权的账号、对象和条数代发。交付时分别报告已实际观察的客户端和未测试的客户端。

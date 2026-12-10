@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.DS_Store
+.venv/
+.env
+.env.*
+*.db*
+*.sqlite*
+*.log
+plugin-data/
+logs/
+pairing.json
+personal.json
+dingtalk-bridge-state.json

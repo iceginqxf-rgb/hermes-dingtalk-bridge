@@ -1,0 +1,10 @@
+name: dingtalk-bridge
+label: DingTalk Bot Chat Bridge
+kind: standalone
+version: 1.0.0
+description: Synchronizes one paired DingTalk DM with its owner's Hermes Bot Chat.
+author: iceginqxf-rgb
+provides_hooks:
+  - pre_gateway_dispatch
+  - on_interim_message
+  - post_llm_call

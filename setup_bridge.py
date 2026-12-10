@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""Install into an existing Hermes profile and enroll its first pair of conversations."""
+
+import argparse
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import closing
+from pathlib import Path
+
+from bridge import pairing
+from bridge.pairing import SetupError
+
+PLUGIN = "dingtalk-bridge"
+FILES = ("__init__.py", "plugin.yaml", "pairing.py", "personal.py", "register.py", "speech.py")
+SOURCE = Path(__file__).resolve().parent / "bridge"
+SCHEMA = {
+    "sessions": "id session_key source created_source chat_type archived",
+    "session_admissions": "seq admission_id principal_id target_session_id payload_json",
+    "messages": "id session_id role content display_identity message_uid tool_calls codex_message_items "
+                "display_metadata display_order active compacted display_kind",
+}
+
+
+def check_home(home):
+    if not (home / "config.yaml").is_file() or not (home / "state.db").is_file():
+        raise SetupError("找不到该 profile 的 config.yaml 和 state.db。请先在 Hermes 打开目标 Bot Chat。")
+
+
+def check_schema(home):
+    with closing(pairing.source_db(home)) as con:
+        for table, columns in SCHEMA.items():
+            found = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
+            missing = set(columns.split()) - found
+            if missing:
+                raise SetupError(f"当前 Hermes 缺少 {table} 字段 {', '.join(sorted(missing))}。请检查兼容版本。")
+
+
+def install(home):
+    check_schema(home)
+    dest = home / "plugins" / PLUGIN
+    if dest.is_symlink():
+        raise SetupError("目标插件是已有符号链接，请先核实它的来源。")
+    if dest.exists():
+        if dest.is_dir() and all((dest / f).is_file() and (dest / f).read_bytes() == (SOURCE / f).read_bytes() for f in FILES):
+            return "已安装相同版本。"
+        raise SetupError("目标位置已有不同版本，已保留。升级方法见 skills/hermes-dingtalk-bridge/SKILL.md。")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".bridge-install-", dir=home) as tmp:
+        staged = Path(tmp) / PLUGIN
+        staged.mkdir()
+        for f in FILES:
+            shutil.copyfile(SOURCE / f, staged / f)
+        staged.rename(dest)
+    return "已安装桥接文件。请按 SOP 启用当前 profile 的钩子并配对。"
+
+
+def dws_path(override=None):
+    candidate = override or shutil.which("dws") or str(Path.home() / ".local/bin/dws")
+    candidate = Path(candidate).expanduser().absolute()
+    if not candidate.is_file() or not os.access(candidate, os.X_OK):
+        raise SetupError("找不到可执行的 dws，请安装官方 DWS CLI，或提供 --dws 的完整路径。")
+    return str(candidate)
+
+
+def query(cli, *args):
+    result = subprocess.run([cli, *args, "--format", "json"], capture_output=True, text=True, timeout=35)
+    if result.returncode:
+        raise SetupError("DWS 查询失败。请用网关的系统用户检查 dws auth status、组织、权限和机器人可见范围。")
+    data = json.loads(result.stdout)
+    if data.get("success") is False or data.get("ok") is False or data.get("error"):
+        raise SetupError("DWS 拒绝了查询。请检查个人授权与应用可见范围。")
+    return data
+
+
+def selection(home, args):
+    cli = dws_path(args.dws)
+    accounts = query(cli, "profile", "list").get("profiles") or []
+    if args.account:
+        accounts = [a for a in accounts if a.get("profile") == args.account]
+    if len(accounts) != 1:
+        raise SetupError("请本地运行 dws profile list，选择自己的企业账号，用 --account 指定返回的完整 profile。")
+    account = accounts[0]
+    if not all(account.get(k) for k in ("profile", "corpId", "userId")):
+        raise SetupError("DWS profile 缺少组织或用户信息，请重新完成本人授权。")
+    scope = ["--profile", account["profile"]]
+    if args.bot_id:
+        bot_id = args.bot_id
+    else:
+        result = query(cli, "chat", "bot", "find", "--query", args.bot, "--limit", "20", *scope).get("result") or {}
+        bots = [b for b in result.get("bots", []) if b.get("name") == args.bot and b.get("botOpenDingTalkId")]
+        if len(bots) != 1 or result.get("hasMore"):
+            raise SetupError("未找到唯一的同名机器人。请在所选账号下用 dws chat bot find 核对，再用 --bot-id 指定。")
+        bot_id = bots[0]["botOpenDingTalkId"]
+    info = query(cli, "chat", "+conversation-info", "--open-dingtalk-id", bot_id, *scope)
+    dm = (info.get("result") or {}).get("conversationInfo") or {}
+    if dm.get("singleChat") is not True or not dm.get("openConversationId"):
+        raise SetupError("所选对象未返回一对一会话。请先打开正确的机器人私聊，再执行配对。")
+    cid = pairing.profile_setting(home, "DINGTALK_CLIENT_ID")
+    if not cid or not pairing.profile_setting(home, "DINGTALK_CLIENT_SECRET"):
+        raise SetupError("当前 profile 缺少机器人应用凭据，请完成 Hermes 的 DingTalk 配置向导。")
+    robot_code = args.robot_code or pairing.profile_setting(home, "DINGTALK_ROBOT_CODE") or cid
+    return dict(profile=account["profile"], staff_id=account["userId"], corp_id=account["corpId"],
+                chat_id=dm["openConversationId"], bot_id=bot_id, robot_code=robot_code, dws_bin=cli)
+
+
+def status(home):
+    root = pairing.data_dir(home)
+    active = pairing.read_json(root / "personal.json")
+    pending = pairing.read_json(root / "pairing.json")
+    if active.get("binding_version") == 1:
+        print("配对已完成。")
+    elif active:
+        print("发现已有绑定，格式与本发行版不同。")
+    elif pending.get("expires", 0) > time.time():
+        print("等待 Hermes 确认。" if pending.get("sender_id") else "等待钉钉私聊确认。")
+    else:
+        print("尚未配对。")
+    ledger = root / "delivery.sqlite"
+    if ledger.exists():
+        with closing(sqlite3.connect(ledger.as_uri() + "?mode=ro", uri=True)) as con:
+            print("出站状态", dict(con.execute("SELECT state,COUNT(*) FROM outgoing GROUP BY state")))
+            print("等待处理的入站消息", con.execute("SELECT COUNT(*) FROM deferred WHERE delivered=0").fetchone()[0])
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--home", type=Path, required=True, help="目标 Hermes profile 的目录")
+    parser.add_argument("--dws", help="DWS 可执行文件的路径，默认从 PATH 查找")
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name in ("doctor", "install", "finish", "status"):
+        commands.add_parser(name)
+    pair = commands.add_parser("pair")
+    bot = pair.add_mutually_exclusive_group(required=True)
+    bot.add_argument("--bot", help="钉钉机器人的准确显示名")
+    bot.add_argument("--bot-id", help="机器人 botOpenDingTalkId，用于重名时")
+    pair.add_argument("--account", help="DWS profile list 中的完整 profile")
+    pair.add_argument("--robot-code", help="使用自定义 robotCode 的应用可指定")
+    args = parser.parse_args(argv)
+    home = args.home.expanduser().resolve()
+    try:
+        check_home(home)
+        if args.command == "install":
+            print(install(home))
+        elif args.command == "doctor":
+            check_schema(home)
+            print("Hermes 数据库具备桥接所需字段。")
+            print("DWS 可执行文件", dws_path(args.dws))
+            missing = [k for k in ("DINGTALK_CLIENT_ID", "DINGTALK_CLIENT_SECRET") if not pairing.profile_setting(home, k)]
+            if missing:
+                raise SetupError("当前 profile 缺少 " + ", ".join(missing))
+            print("机器人应用凭据已配置。两端身份将在配对时验证。")
+        elif args.command == "pair":
+            if not (home / "plugins" / PLUGIN / "pairing.py").is_file():
+                raise SetupError("请先执行 install，并在同一 profile 启用桥接。")
+            print("请在 15 分钟内，分别在目标 Hermes Bot Chat 和钉钉机器人私聊各发送一条完全相同的文字。")
+            print(pairing.begin(home, selection(home, args)))
+        elif args.command == "finish":
+            print("配对完成，新消息将开始同步。" if pairing.finish(home) else "已经完成配对。")
+        else:
+            status(home)
+    except (SetupError, OSError, sqlite3.Error, ValueError, subprocess.TimeoutExpired) as exc:
+        print(f"操作未完成。{exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

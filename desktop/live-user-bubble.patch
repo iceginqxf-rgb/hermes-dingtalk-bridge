@@ -1,0 +1,504 @@
+diff --git a/apps/desktop/src/app/session/hooks/use-message-stream/gateway-event/session-info.test.ts b/apps/desktop/src/app/session/hooks/use-message-stream/gateway-event/session-info.test.ts
+index 842ad99cc9..ef3ee97b6a 100644
+--- a/apps/desktop/src/app/session/hooks/use-message-stream/gateway-event/session-info.test.ts
++++ b/apps/desktop/src/app/session/hooks/use-message-stream/gateway-event/session-info.test.ts
+@@ -2,6 +2,7 @@
+ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+ 
+ import type { ClientSessionState } from '@/app/types'
++import { type ChatMessage, textPart } from '@/lib/chat-messages'
+ import { createClientSessionState } from '@/lib/chat-runtime'
+ import { clearAllPrompts, sessionApprovalRequests, setApprovalRequest } from '@/store/prompts'
+ import {
+@@ -15,6 +16,8 @@ import {
+   setCurrentCwd
+ } from '@/store/session'
+ 
++import { externalPromptMessages } from '../external-text-prompt'
++
+ import { handleSessionInfoEvent } from './session-info'
+ import type { GatewayEventContext } from './types'
+ 
+@@ -61,6 +64,49 @@ function sessionInfoEvent({
+   } as unknown as GatewayEventContext
+ }
+ 
++describe('peer input in a live conversation', () => {
++  it('shows the accepted user prompt before any assistant output, once across replay and identical sends', () => {
++    const id = 'peer-early-session'
++    const ctx = sessionInfoEvent({ activeSessionId: id, explicitSid: id, storedSessionId: id, cwd: '' })
++    let state = createClientSessionState()
++    ctx.deps.updateSessionState = (_, update) => {
++      state = update(state)
++      ctx.deps.sessionStateByRuntimeIdRef.current.set(id, state)
++      return state
++    }
++    const show = (input: string, status = 'started', extra = {}) => {
++      Object.assign(ctx.payload!, { pending_submissions: [{
++        input_id: input, admission_id: 'admit-' + input, text: 'same question', user: 'same question',
++        automation: false, client: { name: 'example-chat' }, status, ...extra
++      }] })
++      handleSessionInfoEvent(ctx)
++    }
++    show('private', 'started', { display_kind: 'hidden' })
++    show('system', 'started', { automation: true })
++    show('a', 'queued')
++    expect(state.messages).toHaveLength(0)
++    show('a')
++    show('a')
++    expect(state.messages.map(row => row.id)).toEqual(['user-a'])
++    show('b')
++    expect(state.messages.map(row => [row.role, row.id])).toEqual([['user', 'user-a'], ['user', 'user-b']])
++  })
++
++  it('inserts a reconnecting input before the live assistant and reuses its persisted user row', () => {
++    const prompt = { admission: 'current-admission', submission: 'new-id', text: 'same question' }
++    const options = { sessionId: 'rt', stream: 'live-answer' }
++    const earlier: ChatMessage = { id: 'older-user', role: 'user', parts: [textPart(prompt.text)], submissionId: 'older' }
++    const assistant: ChatMessage = { id: 'live-answer', role: 'assistant', parts: [textPart('partial')] }
++    const projected = externalPromptMessages([earlier, assistant], prompt, 25, options)
++    expect(projected.map(row => row.id)).toEqual(['older-user', 'user-new-id', 'live-answer'])
++    const persisted = [earlier, { ...projected[1], id: 'native-history-id', rowId: 42 }, assistant]
++    expect(externalPromptMessages(persisted, prompt, 26, options)).toBe(persisted)
++    const inflight = { id: 'user-inflight-rt', role: 'user' as const, parts: [textPart(prompt.text)] }
++    expect(externalPromptMessages([earlier, inflight, assistant], prompt, 26, options).map(row => row.id))
++      .toEqual(['older-user', 'user-new-id', 'live-answer'])
++  })
++})
++
+ describe('handleSessionInfoEvent workspace ownership', () => {
+   beforeEach(() => {
+     $selectedStoredSessionId.set(null)
+diff --git a/apps/desktop/src/app/session/hooks/use-message-stream/gateway-event/session-info.ts b/apps/desktop/src/app/session/hooks/use-message-stream/gateway-event/session-info.ts
+index f8a732384f..9285dfa1ef 100644
+--- a/apps/desktop/src/app/session/hooks/use-message-stream/gateway-event/session-info.ts
++++ b/apps/desktop/src/app/session/hooks/use-message-stream/gateway-event/session-info.ts
+@@ -42,6 +42,7 @@ import {
+   noteHeldConfirmedPolicy,
+   shouldHoldBackSessionInfoModel
+ } from '../../model-pick-ledger'
++import { externalPromptMessages, startedExternalTextPrompt } from '../external-text-prompt'
+ import {
+   applySessionInfoStatePatch,
+   hasSessionInfoStatePatch,
+@@ -158,13 +159,26 @@ function reconcileSessionInfoPendingSubmissions(ctx: GatewayEventContext): void
+     const storedId =
+       payload?.stored_session_id ?? deps.sessionStateByRuntimeIdRef.current.get(sessionId)?.storedSessionId ?? sessionId
+ 
++    const pending = (payload as Record<string, unknown>)?.pending_submissions
++
+     // A canonical frame's own place in the session's event order fences absence-based retirement.
+     reconcilePendingSubmissions(
+       storedId,
+-      (payload as Record<string, unknown>)?.pending_submissions,
++      pending,
+       pendingSnapshotFence(event.replay_epoch, event.seq),
+       (payload as Record<string, unknown>)?.queue_held
+     )
++    const prompt = startedExternalTextPrompt(storedId, pending, event.execution_generation)
++    if (prompt) {
++      deps.updateSessionState(sessionId, state => {
++        const messages = externalPromptMessages(state.messages, prompt, ctx.occurredAt, {
++          sessionId, anchor: state.turnLive ? state.turnAnchorId : null, stream: state.streamId
++        })
++        if (messages === state.messages) { return state }
++        const anchor = state.turnLive && messages.find(row => row.liveAdmissionId === prompt.admission)
++        return { ...state, messages, ...(anchor ? { turnAnchorId: anchor.id } : {}) }
++      }, storedId)
++    }
+   }
+ }
+ 
+diff --git a/apps/desktop/src/app/session/hooks/use-session-actions.test.tsx b/apps/desktop/src/app/session/hooks/use-session-actions.test.tsx
+index badd1c823d..1e52db7333 100644
+--- a/apps/desktop/src/app/session/hooks/use-session-actions.test.tsx
++++ b/apps/desktop/src/app/session/hooks/use-session-actions.test.tsx
+@@ -4567,6 +4567,38 @@ describe('resumeSession warm-cache mapping integrity', () => {
+     expect(runtimeIdByStoredSessionIdRef.current.get('stored-A')).toBe('rt-A')
+   })
+ 
++  it('paints a remote user on warm attach before the history request or first model output', async () => {
++    const sid = 'stored-peer-attach'
++    const runtime = 'rt-peer-attach'
++    const cache = { current: new Map([[runtime, clientState(sid)]]) }
++    const history = deferred<Awaited<ReturnType<typeof getLatestSessionMessages>>>()
++    vi.mocked(getLatestSessionMessages).mockReturnValue(history.promise)
++    const pending = [{ admission_id: 'admission-A', input_id: 'input-A', status: 'started',
++      text: 'visible immediately', user: 'visible immediately', automation: false, client: { name: 'dingtalk' } }]
++    const requestGateway = vi.fn(async (method: string) => (method === 'session.activate' ? {
++      session_id: runtime, session_key: sid, resumed: sid, messages: [], messages_omitted: true, running: true, pending,
++      info: { stored_session_id: sid, pending_submissions: pending }
++    } : {}) as never)
++    let resume!: (storedId: string, replaceRoute?: boolean) => Promise<unknown>
++    const visible: ClientSessionState[] = []
++    render(<ResumeHarness onReady={fn => { resume = fn }} onViewSync={(_, state) => visible.push(state)}
++      requestGateway={requestGateway} runtimeIdByStoredSessionIdRef={{ current: new Map([[sid, runtime]]) }}
++      sessionStateByRuntimeIdRef={cache} />)
++    await waitFor(() => expect(resume).toBeDefined())
++    let work!: Promise<unknown>
++    act(() => { work = resume(sid, true) })
++    try {
++      await waitFor(() => expect(visible.some(state =>
++        state.messages.length === 1 && state.messages[0].id === 'user-input-A')).toBe(true))
++    } finally {
++      await act(async () => {
++        history.resolve({ messages: [], session_id: sid } as never)
++        await work
++      })
++    }
++    expect(cache.current.get(runtime)?.messages.map(row => row.id)).toEqual(['user-input-A'])
++  })
++
+   it('forces a message-bearing resume over a warm cache for an authoritative replay-gap snapshot', async () => {
+     const pending = {
+       id: 'user-pending',
+diff --git a/apps/desktop/src/app/session/hooks/use-session-actions/index.ts b/apps/desktop/src/app/session/hooks/use-session-actions/index.ts
+index 9c954596ea..1f1795097a 100644
+--- a/apps/desktop/src/app/session/hooks/use-session-actions/index.ts
++++ b/apps/desktop/src/app/session/hooks/use-session-actions/index.ts
+@@ -145,6 +145,7 @@ import {
+   resumeRouteStillCurrent,
+   sessionContextDrift
+ } from '../session-context-drift'
++import { externalPromptMessages, startedExternalTextPrompt } from '../use-message-stream/external-text-prompt'
+ import { singleFlightSessionResume } from '../use-prompt-actions/single-flight-resume'
+ 
+ import { branchThroughRowId } from './branch-boundary'
+@@ -1516,6 +1517,18 @@ export function useSessionActions({
+                   ? activated.turn_started_at * 1000
+                   : null
+ 
++              // The attach snapshot covers admissions started while this viewer was disconnected.
++              // Recheck the receipt after REST: a live completion can retire it during that read.
++              const attachedPending = activated.info?.pending_submissions
++              const projectAttachedPrompt = (messages: ChatMessage[], state: ClientSessionState) => {
++                const prompt = running && startedExternalTextPrompt(storedSessionId, attachedPending)
++                return prompt ? externalPromptMessages(messages, prompt, activateStartedAt, {
++                  sessionId: cachedRuntimeId,
++                  anchor: state.turnLive ? state.turnAnchorId : null,
++                  stream: state.streamId ?? `assistant-stream-${cachedRuntimeId}`
++                }) : messages
++              }
++
+               // Settle the activation snapshot before transcript hydration.
+               // Once the attached transport reports a later terminal event,
+               // that live state is authoritative and must not be overwritten
+@@ -1562,12 +1575,8 @@ export function useSessionActions({
+                   turnAdmissionId: activatedTurnAdmission(state, activateBaselineState, activated.pending),
+                   turnStartedAt: running ? (activatedTurnStartedAt ?? state.turnStartedAt ?? Date.now()) : null,
+                   ...(running ? {} : { streamId: null }),
+-                  ...(earlyClarifyProjection
+-                    ? {
+-                        messages: earlyClarifyMessages ?? state.messages,
+-                        ...livePromptStreamId(null, earlyClarifyProjection)
+-                      }
+-                    : {})
++                  messages: projectAttachedPrompt(earlyClarifyMessages ?? state.messages, state),
++                  ...(earlyClarifyProjection ? livePromptStreamId(null, earlyClarifyProjection) : {})
+                 }),
+                 storedSessionId
+               )
+@@ -1756,7 +1765,8 @@ export function useSessionActions({
+                 // shiki re-highlight per row, seconds of main-thread work).
+                 // Keep the existing array when the content is unchanged —
+                 // same guard the cold-resume path uses below.
+-                const messages = preserveEquivalentTranscript(state.messages, visibleActivatedMessages)
++                const visible = state.turnLive ? projectAttachedPrompt(visibleActivatedMessages, state) : visibleActivatedMessages
++                const messages = preserveEquivalentTranscript(state.messages, visible)
+ 
+                 return {
+                   ...state,
+@@ -2200,7 +2210,18 @@ export function useSessionActions({
+         )
+ 
+         const projections = [pendingConnectionProjection, pendingClarifyProjection, clearedClarifyProjection]
+-        const visibleMessagesForView = resumedViewMessages(messagesForView, resumedRunning, projections)
++        const projectedView = resumedViewMessages(messagesForView, resumedRunning, projections)
++        const peerPrompt = resumedRunning && startedExternalTextPrompt(
++          storedSessionId, resumed.info?.pending_submissions
++        )
++        const currentView = sessionStateByRuntimeIdRef.current.get(resumed.session_id)
++        const visibleMessagesForView = peerPrompt
++          ? externalPromptMessages(projectedView, peerPrompt, Date.now() / 1000, {
++              sessionId: resumed.session_id,
++              anchor: currentView?.turnLive ? currentView.turnAnchorId : null,
++              stream: currentView?.streamId ?? `assistant-stream-${resumed.session_id}`
++            })
++          : projectedView
+ 
+         // The eagerly painted REST page is persisted-display authority: stamp
+         // its provenance so the next warm switch to this session paints it
+diff --git a/apps/desktop/src/app/session/hooks/use-session-actions/message-equivalence.ts b/apps/desktop/src/app/session/hooks/use-session-actions/message-equivalence.ts
+index 2560fa51f8..d4a37196d7 100644
+--- a/apps/desktop/src/app/session/hooks/use-session-actions/message-equivalence.ts
++++ b/apps/desktop/src/app/session/hooks/use-session-actions/message-equivalence.ts
+@@ -25,6 +25,7 @@ const _chatMessageFieldsExhaustive: {
+ 
+ const COMPARED_FIELDS = [
+   'rowId',
++  'liveAdmissionId',
+   'persistedTurn',
+   'durableComplete',
+   'recovered',
+@@ -193,6 +194,7 @@ export function chatMessagesEquivalent(a: ChatMessage, b: ChatMessage): boolean
+   if (
+     a.id !== b.id ||
+     a.rowId !== b.rowId ||
++    a.liveAdmissionId !== b.liveAdmissionId ||
+     !persistedTurnsEquivalent(a.persistedTurn, b.persistedTurn) ||
+     a.role !== b.role ||
+     a.durableComplete !== b.durableComplete ||
+diff --git a/apps/desktop/src/app/session/hooks/use-session-actions/transcript-provenance.test.ts b/apps/desktop/src/app/session/hooks/use-session-actions/transcript-provenance.test.ts
+index 7a10beb1ec..ceb6eb620e 100644
+--- a/apps/desktop/src/app/session/hooks/use-session-actions/transcript-provenance.test.ts
++++ b/apps/desktop/src/app/session/hooks/use-session-actions/transcript-provenance.test.ts
+@@ -49,6 +49,20 @@ describe('transcript provenance', () => {
+     expect(withoutTranscriptProvenance(state).transcriptProvenance).toBeUndefined()
+   })
+ 
++  it('shows only the active admitted user even if an older prompt has identical text', () => {
++    const state = createClientSessionState('stored-1')
++    const older = { id: 'older', role: 'user' as const, parts: [{ type: 'text' as const, text: 'same' }], liveAdmissionId: 'old' }
++    const active = { ...older, id: 'current', liveAdmissionId: 'accepted' }
++    state.messages = [older, active]
++    state.turnLive = true
++    state.turnAdmissionId = 'accepted'
++    expect(suppressTranscriptForView(state, { cutoffIds: new Set() }).messages).toEqual([active])
++    const hold = { cutoffIds: new Set(['older']), cutoffKeys: new Set([transcriptRowContentKey(older)]) }
++    expect(suppressTranscriptForView(state, hold).messages).toEqual([active])
++    state.turnLive = false
++    expect(suppressTranscriptForView(state, hold).messages).toEqual([])
++  })
++
+   it('hides messages from the view without dropping the cache entry', () => {
+     const state = createClientSessionState('stored-1')
+     state.messages = [{ id: 'u1', role: 'user', parts: [{ type: 'text', text: 'hi' }] }]
+diff --git a/apps/desktop/src/app/session/hooks/use-session-actions/transcript-provenance.ts b/apps/desktop/src/app/session/hooks/use-session-actions/transcript-provenance.ts
+index ca8467f985..ff84c0298a 100644
+--- a/apps/desktop/src/app/session/hooks/use-session-actions/transcript-provenance.ts
++++ b/apps/desktop/src/app/session/hooks/use-session-actions/transcript-provenance.ts
+@@ -101,16 +101,21 @@ export function suppressTranscriptForView(
+     return state
+   }
+ 
++  // The active authority attests this specific input even when the cached history is still unproven.
++  const isActiveAdmittedInput = (row: ChatMessage) =>
++    state.turnLive && !!state.turnAdmissionId && row.role === 'user' && row.liveAdmissionId === state.turnAdmissionId
++
+   if (cutoff.cutoffIds.size === 0) {
+     // Fail-closed for history: the gate was armed before any cached row
+     // existed, so there is no unproven prefix to hide selectively (#73646).
+     // A clarify row published from the activate snapshot is not that prefix.
+-    const messages = state.messages.filter(isAnswerableClarifyMessage)
++    const messages = state.messages.filter(row => isActiveAdmittedInput(row) || isAnswerableClarifyMessage(row))
+ 
+     return messages.length === state.messages.length ? state : { ...state, messages }
+   }
+ 
+   const messages = state.messages.filter(message => {
++    if (isActiveAdmittedInput(message)) { return true }
+     if (cutoff.cutoffIds.has(message.id)) {
+       return false
+     }
+diff --git a/apps/desktop/src/components/assistant-ui/thread/fork-marker.test.tsx b/apps/desktop/src/components/assistant-ui/thread/fork-marker.test.tsx
+index 3b0a320c25..2490f91480 100644
+--- a/apps/desktop/src/components/assistant-ui/thread/fork-marker.test.tsx
++++ b/apps/desktop/src/components/assistant-ui/thread/fork-marker.test.tsx
+@@ -97,7 +97,7 @@ afterEach(() => {
+ })
+ 
+ describe('resolveBranchForkIndex', () => {
+-  const groups = buildGroups('0:u1:user:1\n1:a1:assistant:1\n2:u2:user:1\n3:a2:assistant:1')
++  const groups = buildGroups(JSON.stringify([['u1', 'user'], ['a1', 'assistant'], ['u2', 'user'], ['a2', 'assistant']]))
+ 
+   it('anchors first to durable forkAfterRowId so folded tool rows never overshoot the boundary', () => {
+     // Parent had 5 DB rows (rows 10..14 including folded role='tool' rows) projected into 2 ThreadMessages.
+diff --git a/apps/desktop/src/components/assistant-ui/thread/list.test.ts b/apps/desktop/src/components/assistant-ui/thread/list.test.ts
+index 625215c952..436cbcf053 100644
+--- a/apps/desktop/src/components/assistant-ui/thread/list.test.ts
++++ b/apps/desktop/src/components/assistant-ui/thread/list.test.ts
+@@ -94,10 +94,7 @@ describe('subscribeToThreadForeground', () => {
+   })
+ })
+ 
+-// Signature rows are `${index}:${id}:${role}:${weight}` (see the useAuiState
+-// selector in list.tsx).
+-const signature = (rows: [string, string, number][]) =>
+-  rows.map(([id, role, weight], index) => `${index}:${id}:${role}:${weight}`).join('\n')
++const signature = (rows: [string, string, number][]) => JSON.stringify(rows)
+ 
+ describe('transcriptPaneBudget', () => {
+   it('uses a fixed live-tail budget while hidden instead of charging every mounted transcript', () => {
+@@ -180,7 +177,7 @@ describe('buildGroups', () => {
+   })
+ 
+   it('defaults a missing/zero weight to 1', () => {
+-    const groups = buildGroups('0:a:assistant:0')
++    const groups = buildGroups(signature([['a', 'assistant', 0]]))
+ 
+     expect(groups).toEqual([{ id: 'a', index: 0, kind: 'standalone', weight: 1 }])
+   })
+diff --git a/apps/desktop/src/components/assistant-ui/thread/list.tsx b/apps/desktop/src/components/assistant-ui/thread/list.tsx
+index 6039b91dda..5c92c698e7 100644
+--- a/apps/desktop/src/components/assistant-ui/thread/list.tsx
++++ b/apps/desktop/src/components/assistant-ui/thread/list.tsx
+@@ -320,11 +320,8 @@ export function buildGroups(signature: string): MessageGroup[] {
+     return []
+   }
+ 
+-  const messages = signature.split('\n').map(row => {
+-    const [index, id, role, weight] = row.split(':')
+-
+-    return { id, index: Number(index), role, weight: Number(weight) || 1 }
+-  })
++  const rows: [id: string, role: string, weight?: number][] = JSON.parse(signature)
++  const messages = rows.map(([id, role, weight], index) => ({ id, index, role, weight: weight || 1 }))
+ 
+   const groups: MessageGroup[] = []
+ 
+@@ -940,8 +937,9 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
+   // new resetKey per appended part, which reconciled every turn's subtree on
+   // every tick (measured: 540 wasted Block renders per explain() sample with
+   // two threads streaming).
++  // Message ids are opaque. An external sender's request id may itself contain colons or JSON.
+   const structuralSignature = useAuiState(s =>
+-    s.thread.messages.map((message, index) => `${index}:${message.id}:${responseMessageRole(message)}`).join('\n')
++    JSON.stringify(s.thread.messages.map(message => [message.id, responseMessageRole(message)]))
+   )
+ 
+   const weightSignature = useAuiState(s =>
+diff --git a/apps/desktop/src/components/assistant-ui/thread/response-group.test.tsx b/apps/desktop/src/components/assistant-ui/thread/response-group.test.tsx
+index f77cac0fc8..e016c11c0b 100644
+--- a/apps/desktop/src/components/assistant-ui/thread/response-group.test.tsx
++++ b/apps/desktop/src/components/assistant-ui/thread/response-group.test.tsx
+@@ -6,7 +6,7 @@ import { toChatMessages } from '@/lib/chat-messages'
+ import { toRuntimeMessage } from '@/lib/chat-runtime'
+ import type { SessionMessage } from '@/types/hermes'
+ 
+-import { stubThreadEnvironment, ThreadRuntime } from '../test-utils'
++import { stubThreadEnvironment, ThreadRuntime, userMessage } from '../test-utils'
+ 
+ import { Thread } from '.'
+ 
+@@ -96,6 +96,28 @@ it('keeps background continuations in one response with one action bar and the o
+   }
+ })
+ 
++it('renders a bridged prompt before any reply and keeps the following answer in its turn', async () => {
++  const inputId = JSON.stringify(['plugin', 'dingtalk-bridge', 'agent:demo:local:dm:room', 'msg/one+two='])
++  const user = userMessage(`user-${inputId}`, '[钉钉] 单独显示')
++  const [previous, reply] = toChatMessages([
++    { role: 'assistant', content: 'Previous response', timestamp: 1 },
++    { role: 'assistant', content: 'First words of the new reply', timestamp: 3 }
++  ]).map(toRuntimeMessage)
++  const thread = (messages: ThreadMessage[]) => <ThreadRuntime messages={messages}><Thread /></ThreadRuntime>
++  const { container, rerender } = render(thread([previous, user]))
++  const input = container.querySelector('[data-slot="aui_user-message-root"]')
++  expect(input?.getAttribute('data-message-id')).toBe(user.id)
++  expect(input?.textContent).toContain('[钉钉] 单独显示')
++  expect(container.textContent).not.toContain('First words of the new reply')
++
++  rerender(thread([previous, user, reply]))
++  await waitFor(() => expect(container.textContent).toContain('First words of the new reply'))
++  const turn = container.querySelector('[data-slot="aui_turn-pair"]')
++  expect(turn?.querySelector('[data-role="user"]')).toBe(input)
++  expect(turn?.querySelector('[data-role="assistant"]')?.getAttribute('data-message-id')).toBe(reply.id)
++  expect(container.querySelectorAll('[data-role="user"]')).toHaveLength(1)
++})
++
+ it('ends the response at a real user prompt or unrelated system event', () => {
+   const messages = toChatMessages([
+     { role: 'user', content: 'First question', timestamp: 1 },
+diff --git a/apps/desktop/src/lib/chat-messages/types.ts b/apps/desktop/src/lib/chat-messages/types.ts
+index fec62a5ef0..46736983b8 100644
+--- a/apps/desktop/src/lib/chat-messages/types.ts
++++ b/apps/desktop/src/lib/chat-messages/types.ts
+@@ -112,6 +112,8 @@ export type ChatMessage = {
+   rowId?: number
+   /** The send a stored prompt row holds (`display_metadata.submission_id`); its live copy's id is `user-<it>`. */
+   submissionId?: string
++  /** An owner-issued receipt that identifies this user bubble in the currently executing turn. */
++  liveAdmissionId?: string
+   /** Backend transcript rows this message represents — the hydration fold
+    *  merges a turn's tool rows into the assistant message they belong to, so a
+    *  message is not one backend row. The older-page offset (transcript-tail) is
+diff --git a/apps/desktop/src/store/pending-submissions.ts b/apps/desktop/src/store/pending-submissions.ts
+index d94e125862..b84aa4f224 100644
+--- a/apps/desktop/src/store/pending-submissions.ts
++++ b/apps/desktop/src/store/pending-submissions.ts
+@@ -91,6 +91,11 @@ function readPendingSubmission(session: string, id: string): PendingSubmission |
+     parse(window.localStorage.getItem(LEGACY_KEY), {} as Record<string, Record<string, PendingSubmission>>)[session]?.[id]
+ }
+ 
++/** A settled admission cannot be brought back by an older resume or replay. */
++export function isCurrentStartedSubmission(session: string, admissionId: string): boolean {
++  return readPendingSubmission(journalKey(session), admissionId)?.status === 'started'
++}
++
+ function writeEntries(session: string, before: Record<string, PendingSubmission>, after: Record<string, PendingSubmission>): void {
+   for (const id of Object.keys(before)) {
+     if (!(id in after)) { window.localStorage.removeItem(entryKey(session, id)) }
+diff --git a/apps/desktop/src/app/session/hooks/use-message-stream/external-text-prompt.ts b/apps/desktop/src/app/session/hooks/use-message-stream/external-text-prompt.ts
+new file mode 100644
+index 0000000000..198e591d25
+--- /dev/null
++++ b/apps/desktop/src/app/session/hooks/use-message-stream/external-text-prompt.ts
+@@ -0,0 +1,58 @@
++import { type ChatMessage, chatMessageText, textPart } from '@/lib/chat-messages'
++import { isCurrentStartedSubmission } from '@/store/pending-submissions'
++
++interface ExternalTextPrompt {
++  admission: string
++  submission: string
++  text: string
++}
++
++/** Named external clients can submit plain chat text without claiming to be a built-in composer.
++ * A waiting admission stays in the queue. A started one belongs before its own streamed reply. */
++export function startedExternalTextPrompt(storedId: string, pending: unknown, generation?: unknown): ExternalTextPrompt | undefined {
++  if (!Array.isArray(pending)) { return }
++
++  const row = pending.find(item =>
++    item?.status === 'started' && !item.steering && item.automation === false &&
++    typeof item.client?.name === 'string' && item.client.name.trim() && !item.client.kind && !item.display_kind &&
++    typeof item.admission_id === 'string' && item.admission_id &&
++    typeof item.input_id === 'string' && item.input_id &&
++    typeof item.text === 'string' && item.text.trim() &&
++    (typeof generation !== 'number' || item.execution_generation === generation)
++  )
++  if (row && isCurrentStartedSubmission(storedId, row.admission_id)) {
++    return { admission: row.admission_id, submission: row.input_id, text: row.text }
++  }
++}
++
++/** Only the current submission or a resume's explicitly provisional prompt can be adopted. Two
++ * independently submitted identical texts always keep distinct IDs. */
++export function externalPromptMessages(
++  messages: ChatMessage[], prompt: ExternalTextPrompt, timestamp: number,
++  { sessionId, anchor, stream }: { sessionId: string; anchor?: string | null; stream?: string | null }
++): ChatMessage[] {
++  const id = `user-${prompt.submission}`
++  const existing = messages.findIndex(row => row.role === 'user' && (row.id === id || row.submissionId === prompt.submission))
++  if (existing >= 0) {
++    if (messages[existing].liveAdmissionId === prompt.admission) { return messages }
++    return messages.map((row, i) => i === existing ? { ...row, liveAdmissionId: prompt.admission } : row)
++  }
++
++  const provisional = messages.findLastIndex(row =>
++    row.role === 'user' && row.id === `user-inflight-${sessionId}` && !row.rowId && !row.submissionId &&
++    chatMessageText(row) === prompt.text
++  )
++  if (provisional >= 0) {
++    return messages.map((row, index) => index === provisional
++      ? { ...row, id, submissionId: prompt.submission, liveAdmissionId: prompt.admission } : row)
++  }
++
++  const anchorIndex = anchor ? messages.findIndex(row => row.id === anchor) : -1
++  const streamIndex = stream ? messages.findIndex(row => row.id === stream) : -1
++  const index = anchorIndex >= 0 ? anchorIndex + 1 : streamIndex >= 0 ? streamIndex : messages.length
++  const user: ChatMessage = {
++    id, submissionId: prompt.submission, liveAdmissionId: prompt.admission, role: 'user', timestamp,
++    parts: [textPart(prompt.text, timestamp)]
++  }
++  return [...messages.slice(0, index), user, ...messages.slice(index)]
++}

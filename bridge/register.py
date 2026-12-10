@@ -1,0 +1,206 @@
+"""Gateway hooks for one explicitly paired DingTalk DM and one local Bot Chat."""
+
+import asyncio
+import json
+import logging
+import os
+import re
+import threading
+import time
+import urllib.request
+from contextlib import closing
+from pathlib import Path
+
+from . import pairing, speech
+from .personal import PersonalMirror
+
+log = logging.getLogger("hermes.dingtalk_bridge")
+TAG = "[钉钉] "
+
+
+def _value(obj):
+    return getattr(obj, "value", obj)
+
+
+def _markdown_messages(text):
+    from gateway.platforms.base_chunking import chunk_markdown_message
+
+    chunks = chunk_markdown_message(text, max_length=4000, len_fn=lambda value: len(value.encode("utf-8")))
+    for index, chunk in enumerate(chunks, start=1):
+        if len(chunks) > 1:
+            chunk = chunk.removesuffix(f" ({index}/{len(chunks)})")
+        lead = next((line.strip() for line in chunk.splitlines() if line.strip()), "")
+        title = re.sub(r"^[#>\s]+|[*\x60|]", "", lead).strip()[:32] or "Hermes"
+        yield {"title": title, "text": chunk}
+
+
+def _post(url, payload, headers=None):
+    req = urllib.request.Request(url, data=json.dumps(payload).encode(),
+                                 headers={"Content-Type": "application/json", **(headers or {})})
+    with urllib.request.urlopen(req, timeout=15) as response:
+        return json.load(response)
+
+
+class Bridge:
+    def __init__(self, ctx, home):
+        self.ctx = ctx
+        self.home = home
+        self.personal = None
+        self.lock = threading.Lock()
+        self.stop = threading.Event()
+        self.gateway = None
+        self.access_token = None
+        self.token_expiry = 0
+        self.in_gateway = os.environ.get("_HERMES_GATEWAY") == "1"
+
+    def activate(self):
+        if self.personal or self.stop.is_set():
+            return self.personal
+        with self.lock:
+            if self.personal or self.stop.is_set():
+                return self.personal
+            binding = pairing.read_json(pairing.data_dir(self.home) / "personal.json")
+            if binding.get("binding_version") != 1:
+                return None
+            self.personal = PersonalMirror(self.home, binding, self.target, self.send_bot,
+                                           self.admit_native, log.info, speech=speech)
+            if self.in_gateway:
+                self.personal.start()
+            return self.personal
+
+    def wait_for_pair(self):
+        while not self.stop.wait(1):
+            try:
+                if self.activate():
+                    return
+            except Exception as exc:
+                log.error("Bridge activation failed (%s)", type(exc).__name__)
+                if self.stop.wait(10):
+                    return
+
+    def close(self):
+        self.stop.set()
+        with self.lock:
+            if self.personal:
+                self.personal.close()
+
+    def target(self):
+        b = self.personal.binding
+        with closing(pairing.source_db(self.home)) as con:
+            row = con.execute("SELECT id,session_key FROM sessions WHERE id=? AND session_key=? "
+                              "AND archived=0 AND source='local' AND chat_type='dm'",
+                              (b["session_id"], b["session_key"])).fetchone()
+        return row or (None, None)
+
+    def token(self):
+        now = time.monotonic()
+        if self.access_token and now < self.token_expiry:
+            return self.access_token
+        cid = pairing.profile_setting(self.home, "DINGTALK_CLIENT_ID")
+        sec = pairing.profile_setting(self.home, "DINGTALK_CLIENT_SECRET")
+        if not cid or not sec:
+            raise ValueError("DingTalk credentials unavailable for this profile")
+        data = _post("https://api.dingtalk.com/v1.0/oauth2/accessToken", {"appKey": cid, "appSecret": sec})
+        self.access_token = data["accessToken"]
+        self.token_expiry = now + max(0, int(data.get("expireIn", 7200)) - 60)
+        return self.access_token
+
+    def send_bot(self, text):
+        b = self.personal.binding
+        uid = b["staff_id"]
+        try:
+            for message in _markdown_messages(text):
+                resp = _post("https://api.dingtalk.com/v1.0/robot/oToMessages/batchSend", {
+                    "robotCode": b["robot_code"], "userIds": [uid], "msgKey": "sampleMarkdown",
+                    "msgParam": json.dumps(message, ensure_ascii=False)
+                }, {"x-acs-dingtalk-access-token": self.token()})
+                if any(uid in (resp.get(k) or []) for k in
+                       ("flowControlledStaffIdList", "invalidStaffIdList", "filteredStaffIdList")):
+                    return False
+        except Exception as exc:
+            log.warning("DingTalk robot delivery unconfirmed (%s)", type(exc).__name__)
+            return False
+        return True
+
+    def admit_native(self, message_id, text, *, legacy=False):
+        from gateway.session_authorities import authority_for_home
+        from gateway.session_contract import SessionActor, SessionRef, Submission
+        from gateway.platforms.event import MessageEvent, MessageType
+
+        runner = self.gateway
+        if runner is None:
+            published = getattr(self.ctx._manager, "_gateway_message_injector", None)
+            runner = published[0] if published else None
+        loop = getattr(runner, "_gateway_loop", None)
+        if not loop or not loop.is_running() or not runner._plugin_injection_accepting() or not self.ctx._gateway_injection_allowed():
+            return False
+
+        async def commit():
+            sid, key = self.target()
+            authority = authority_for_home(runner, self.home)
+            live = authority.sessions.get(sid) if authority and sid else None
+            if live is None or live.route != key or _value(live.source.platform) != "local":
+                return False
+            identity = json.dumps(["plugin", self.ctx.plugin_id, key, message_id], separators=(",", ":"))
+            async with runner._plugin_injection_scope(live.source, self.home):
+                if legacy:
+                    # Existing deferred rows must retry with their original gateway identity.
+                    event = MessageEvent(text=TAG + text, message_type=MessageType.TEXT, source=live.source,
+                                         internal=True, allow_gateway_control=False, message_id=identity,
+                                         metadata={"gateway_session_key": key, "gateway_session_id": sid})
+                    await authority.admit_automation(runner._adapter_for_source(live.source), event, identity)
+                else:
+                    actor = SessionActor(self.personal.binding["principal"], authority.profile_id,
+                                         frozenset({"session:submit"}), "dingtalk-bridge")
+                    request = Submission(identity, SessionRef(authority.profile_id, sid),
+                                         {"text": TAG + text, "client": {"name": "dingtalk"}}, "queue")
+                    await authority.submit(actor, request)
+            return True
+
+        return asyncio.run_coroutine_threadsafe(commit(), loop).result(timeout=10)
+
+    async def on_dispatch(self, event, gateway=None, **kwargs):
+        src = getattr(event, "source", None)
+        if _value(getattr(src, "platform", None)) != "dingtalk" or _value(getattr(src, "chat_type", None)) != "dm":
+            return None
+        raw = getattr(event, "raw_message", None)
+        if (_value(getattr(event, "message_type", None)) != "text" or getattr(raw, "message_type", None) != "text"
+                or getattr(event, "media_urls", None)):
+            return None
+        text = getattr(event, "text", None)
+        mid = getattr(event, "message_id", None)
+        if not mid or not isinstance(text, str) or not text.strip():
+            return None
+        personal = self.activate()
+        if personal is None:
+            if pairing.observe(self.home, text, src, raw, mid):
+                return {"action": "skip", "reason": "pairing-confirmed"}
+            return None
+        if not personal.owns(src, raw):
+            return None
+        if mid == personal.binding.get("pair_message_id"):
+            return {"action": "skip", "reason": "pairing-confirmed"}
+        if gateway is not None:
+            self.gateway = gateway
+        reason = personal.callback(mid, text)
+        return {"action": "skip", "reason": reason}
+
+    def on_interim(self, **kwargs):
+        if self.personal:
+            self.personal.wake.set()
+
+    def on_final(self, session_id=None, assistant_response=None, turn_id=None, **kwargs):
+        personal = self.activate()
+        if personal and session_id == personal.binding["session_id"] and session_id == self.target()[0]:
+            personal.queue_reply(session_id, turn_id, assistant_response or "")
+
+
+def register(ctx):
+    # Installation is profile-local. A shared gateway may have a different process-level HERMES_HOME.
+    bridge = Bridge(ctx, Path(__file__).resolve().parents[2])
+    ctx.register_hook("pre_gateway_dispatch", bridge.on_dispatch)
+    ctx.register_hook("on_interim_message", bridge.on_interim)
+    ctx.register_hook("post_llm_call", bridge.on_final)
+    ctx.on_unload(bridge.close)
+    if not bridge.activate() and bridge.in_gateway:
+        threading.Thread(target=bridge.wait_for_pair, name="dingtalk-bridge-pairing", daemon=True).start()

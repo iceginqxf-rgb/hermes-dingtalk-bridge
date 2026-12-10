@@ -1,0 +1,47 @@
+---
+name: hermes-dingtalk-bridge
+description: 维护已配对的 Hermes Bot Chat 与钉钉原生私聊。用于排查用户气泡晚到、个人身份或 Markdown 异常、重复投递，以及网关或桌面升级后的验收与回退。
+---
+
+# 钉钉桥接维护
+
+先确定目标 Bot Chat、Hermes profile、服务它的网关和一条实际消息。在安装仓库根目录令 `bridge_home` 指向这个 profile，运行 `python3 setup_bridge.py --home "$bridge_home" status`。发布版将身份绑定在 `plugin-data/dingtalk-bridge/personal.json`，按 ID 锁定会话。共享网关进程的默认目录可能属于另一个 bot。
+
+## 根据现象定位
+
+| 现象 | 首先核实 |
+| --- | --- |
+| 配对一直等待钉钉 | Stream 是否在线、允许用户是否包含本人、机器人是否可见、`pre_gateway_dispatch` 是否载入。确认在原生私聊单独发送完整口令，`pair` 选择的账号与该私聊一致。自定义 RobotCode 需在配对时指定 |
+| 配对等待 Hermes | 本人是否在指定 Bot Chat 用原生输入框单发口令，是否过期。检查 `finish` 的结果；它要求一个明确的本地会话及 principal |
+| 钉钉已发，桌面用户气泡晚到 | 定位 `session_admissions`。由当前 profile 的 session authority 调用 `submit` 后，活动轮应在 `session.info` 中出现 `status=started`、`automation=false`、`client.name=dingtalk` 和匹配的执行代次。若仍是 `queued`，先看上一轮。若已经开始，检查实际运行的桌面构建和会话恢复路径 |
+| 钉钉里出现两轮，或本人发言变成机器人头像 | 查 `outgoing` 的 `kind=user`、DWS 当前绑定账号和发送回执。用 `openMessageId` 关联 `deferred` 回调。相同文本可能确实由人发送了两次。核实是否还有旧桥接同时工作 |
+| 公开发言少了或样式不对 | 查目标 profile 的 `display.interim_assistant_messages` 和 `display.show_commentary`、`speech_cursor` 以及 `kind=bot` 记录。最终答复应跟在已提交的可见中间段后。验证 `sampleMarkdown` 在实际客户端的排版 |
+| 网关重启后只进不出 | 检查实际网关系统用户能否运行绑定的 DWS、读取其授权；检查 `plugins.entries.dingtalk-bridge.allow_gateway_injection` 和网关日志中的 `hermes.dingtalk_bridge`。归档的会话需要恢复原会话或有计划地重新配对 |
+
+以下只读查询不输出聊天正文或凭据。在目标主机上使用。
+
+```sh
+bridge_store="$bridge_home/plugin-data/dingtalk-bridge"
+sqlite3 -readonly -header -column "$bridge_store/delivery.sqlite" <<'SQL'
+SELECT seq,kind,state,attempts,task IS NOT NULL AS has_task,
+       remote_id IS NOT NULL AS has_remote_id
+FROM outgoing ORDER BY seq DESC LIMIT 12;
+SELECT COUNT(*) AS pending_callbacks FROM deferred WHERE delivered=0;
+SQL
+```
+
+`sending` 表示个人发送已开始，`checking` 表示等待同一任务的回执。`hold` 需要核对会话或幂等窗口；`failed` 表示钉钉明确拒绝。机器人 `sent` 表示接口接受，`bot-unknown` 或 `bot-in-flight` 表示实际送达仍需核实，长文可能已部分送达。查实际会话后，按用户的决定补发缺的内容。保留账本和游标，避免重置去重依据。诊断记录只需状态、序号及时间。
+
+## 本地回归与现场验收
+
+- 新环境无需账号即可执行 `python3 -B -m unittest discover -s tests -p 'test_setup.py'` 和 `python3 -B -m unittest discover -s tests -p 'test_personal.py'`。
+- 完整 Python 回归需要在支持版本的 Hermes Python 环境中运行。在桥接仓库根目录将 Hermes 源码加入 `PYTHONPATH`，执行 `python3 -B -m unittest discover -s tests -v`。它使用临时数据库和模拟发送器，验证真实网关提交类型、目标会话、两端配对、回执去重、公开文字过滤和 Markdown 分块。
+- 需要验证桌面时，运行随仓库附带的 `desktop/README.md` 六组测试，然后观察真实聊天正文。记录钉钉发送、本轮开始、用户气泡出现和首句回复出现的时刻。重新打开会话，确认原气泡只有一个。手机端的结果按实际使用的 Hermes iOS 或钉钉客户端分别记录。
+- 若需以本人身份发新的实测消息，用用户同意的账号、目标私聊和条数。已有真实回执能解释当前问题时，直接沿用。
+
+## 暂停、升级和回退
+
+1. 先看当前绑定和待确认队列。等活跃投递完成后，用目标 profile 的 `hermes plugins disable dingtalk-bridge` 暂停；命名 profile 在 `hermes` 后加 `-p <名字>`。查看 CLI 的热重载结果，必要时按当前部署约定重载服务。
+2. 升级前在 profile 私有目录备份原 `plugins/dingtalk-bridge/` 和 `plugin-data/dingtalk-bridge/`。运行中的 SQLite 账本用 SQLite 备份 API 或 `.backup`；已完全停用的实例也可以整体备份数据目录。绑定和授权材料保留在本机。
+3. 同一绑定格式升级，把旧源码目录移到 `plugins/` 之外，再从新仓库运行 `setup_bridge.py --home "$bridge_home" install`、按原 profile 启用并验收。回退时停用新版、恢复原源码和兼容账本；如新版已实际投递，保留最新送达证据，先核对状态再启用旧版。安装器遇到旧测试版绑定会停下，另建 profile 重新配对或有针对性地迁移身份及账本。
+4. 只想停用时，禁用桥接并将 `plugins.entries.dingtalk-bridge.allow_gateway_injection` 设置为 `false` 即可。要卸载，再从该 profile 移出桥接源码目录。原生钉钉适配器、DWS 的其他用途和 Hermes 会话可继续使用。需要撤销本人授权时，先确认该 DWS 账号是否还服务其他应用，再由本人在相应账号内撤销。
