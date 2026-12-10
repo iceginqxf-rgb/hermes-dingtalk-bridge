@@ -1,14 +1,17 @@
-"""Capture explicitly published Hermes image directives and upload them as the paired robot."""
+"""Deliver explicit Hermes media directives using the paired robot's native message types."""
 
 import json
 import os
 import re
 import secrets
+import subprocess
+import tempfile
 import urllib.parse
 import urllib.request
 from io import BytesIO
 from pathlib import Path
 
+from . import files
 from .images import DWS_IMAGE_BYTES, EXTENSIONS
 
 IMAGE_SUFFIXES = frozenset({*EXTENSIONS.values(), ".jpeg"})
@@ -18,6 +21,10 @@ MAX_REPLY_BYTES = 4 * DWS_IMAGE_BYTES
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+
+class UploadRejected(ValueError):
+    """The provider declined the upload before any chat message was posted."""
 
 
 def _image_size(data):
@@ -45,6 +52,9 @@ def capture(home, binding, text):
         for match in MEDIA_TAG_CLEANUP_RE.finditer(_mask_media_scan_text(text)):
             path = _normalize_media_tag_path(match["path"])
             if Path(path).suffix.lower() not in IMAGE_SUFFIXES:
+                if not binding.get("sync_files"):
+                    chunks.extend((text[offset:match.start()], "〔附件同步已关闭〕"))
+                    offset = match.end()
                 continue
             chunks.append(text[offset:match.start()])
             offset = match.end()
@@ -110,14 +120,13 @@ def _inline_source(opener, media_id, mime, data):
     return media_id
 
 
-def upload(token, mime, data):
+def _upload(opener, token, category, filename, mime, data):
     # The media endpoint requires the application token in the query. Never forward it
     # on a redirect, put it in a chat URL or surface a request exception containing it.
-    opener = urllib.request.build_opener(_NoRedirect())
     boundary = secrets.token_hex(24)
     headers = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"media\"; "
-               f"filename=\"image{EXTENSIONS[mime]}\"\r\nContent-Type: {mime}\r\n\r\n")
-    query = urllib.parse.urlencode({"access_token": token, "type": "image"})
+               f"filename=\"{files.name_of(filename)}\"\r\nContent-Type: {mime}\r\n\r\n")
+    query = urllib.parse.urlencode({"access_token": token, "type": category})
     request = urllib.request.Request("https://oapi.dingtalk.com/media/upload?" + query,
                                      data=headers.encode() + data + f"\r\n--{boundary}--\r\n".encode(),
                                      headers={"Content-Type": "multipart/form-data; boundary=" + boundary})
@@ -125,9 +134,97 @@ def upload(token, mime, data):
         with opener.open(request, timeout=30) as response:
             result = json.load(response)
     except (OSError, ValueError) as exc:
-        raise RuntimeError("DingTalk image upload " + type(exc).__name__) from None
+        raise RuntimeError("DingTalk media upload " + type(exc).__name__) from None
     code = result.get("errcode")
     media_id = result.get("media_id")
+    if isinstance(code, int) and code != 0:
+        raise UploadRejected(f"DingTalk media upload error {code}")
     if code != 0 or not isinstance(media_id, str) or not re.fullmatch(r"@[A-Za-z0-9_.~+/=-]+", media_id):
-        raise ValueError(f"DingTalk image upload error {code if isinstance(code, int) else 'invalid response'}")
+        raise ValueError("Invalid DingTalk media upload response")
+    return media_id
+
+
+def upload(token, mime, data):
+    opener = urllib.request.build_opener(_NoRedirect())
+    media_id = _upload(opener, token, "image", "image" + EXTENSIONS[mime], mime, data)
     return _inline_source(opener, media_id, mime, data)
+
+
+def file_spans(home, text):
+    from agent.history_commentary import _owning_home
+    from gateway.platforms.base import (MEDIA_TAG_CLEANUP_RE, _extensionless_media_matches,
+                                       _mask_media_scan_text, _normalize_media_tag_path)
+
+    with _owning_home(home):
+        masked = _mask_media_scan_text(text)
+        found = [(m.start(), m.end(), _normalize_media_tag_path(m["path"]))
+                 for m in MEDIA_TAG_CLEANUP_RE.finditer(masked)]
+        found.extend((m.start(), end, path) for m, path, end in _extensionless_media_matches(masked))
+    return sorted((a, b, path) for a, b, path in found if Path(path).suffix.lower() not in IMAGE_SUFFIXES)
+
+
+def _video_audio_info(path, ffmpeg):
+    # Limit probing to actual local media formats. No playlists, network protocols or remote streams.
+    return [ffmpeg, "-nostdin", "-hide_banner", "-protocol_whitelist", "file,pipe",
+            "-format_whitelist", "mov,mp3,wav,ogg,aac,amr,flac,matroska,webm,caf,avi,mpeg,m4v",
+            "-i", str(path)]
+
+
+def _prepare_player(opener, token, part, mime, ffmpeg, directory):
+    kind, name, data = part
+    ext = Path(name).suffix.lower()
+    path = directory / ("source" + ext)
+    path.write_bytes(data)
+    command = _video_audio_info(path, ffmpeg)
+    probe = subprocess.run(command, capture_output=True, timeout=30)
+    info = probe.stderr.decode(errors="replace")
+    duration = re.search(r"Duration: (\d+):(\d+):([\d.]+)", info)
+    if not duration:
+        return None
+    seconds = int(duration[1]) * 3600 + int(duration[2]) * 60 + float(duration[3])
+
+    if kind == "audio" and "Audio:" in info:
+        if ext not in (".mp3", ".amr"):
+            if seconds * 8000 + 65536 >= files.MAX_BYTES:
+                return None
+            output = directory / "voice.mp3"
+            subprocess.run([*command, "-map", "0:a:0", "-vn", "-ac", "1", "-b:a", "64k",
+                            "-fs", str(files.MAX_BYTES + 1), str(output)], check=True, capture_output=True, timeout=90)
+            if not 0 < output.stat().st_size < files.MAX_BYTES:
+                return None
+            name, mime, data = output.name, "audio/mpeg", output.read_bytes()
+        voice = _upload(opener, token, "voice", name, mime, data)
+        return "sampleAudio", {"mediaId": voice, "duration": str(max(1, round(seconds * 1000)))}
+
+    if kind == "video" and "Video: h264" in info:
+        cover = directory / "cover.jpg"
+        subprocess.run([*command, "-map", "0:v:0", "-frames:v", "1", "-vf", "scale=320:-2", str(cover)],
+                       check=True, capture_output=True, timeout=40)
+        pic = _upload(opener, token, "image", cover.name, "image/jpeg", cover.read_bytes())
+        video = _upload(opener, token, "file", name, mime, data)
+        return "sampleVideo", {"videoMediaId": video, "picMediaId": pic, "videoType": "mp4",
+                               "duration": str(max(1, round(seconds)))}
+    return None
+
+
+def prepare_file(token, part):
+    import mimetypes
+    from speech.transcription.audio import _find_ffmpeg_binary
+
+    kind, name, data = part
+    opener = urllib.request.build_opener(_NoRedirect())
+    ext = Path(name).suffix.lower()
+    mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
+    if kind == "audio" or (kind == "video" and ext == ".mp4"):
+        ffmpeg = _find_ffmpeg_binary()
+        if ffmpeg:
+            with tempfile.TemporaryDirectory() as tmp:
+                try:
+                    native = _prepare_player(opener, token, part, mime, ffmpeg, Path(tmp))
+                except (UploadRejected, OSError, subprocess.SubprocessError):
+                    native = None
+                if native:
+                    return native
+    # An unsupported codec or a rejected voice upload can still be sent as its original file.
+    media = _upload(opener, token, "file", name, mime, data)
+    return "sampleFile", {"mediaId": media, "fileName": name, "fileType": ext.lstrip(".") or "file"}

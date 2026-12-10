@@ -11,13 +11,13 @@ import uuid
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-from . import bot_media, images
+from . import bot_media, files, images
 from .pairing import human_text
 
 
 class PersonalMirror:
     def __init__(self, home, binding, resolve_chat, send_bot, inject, log, *, speech=None, prepare_images=None,
-                 upload_bot_image=None):
+                 upload_bot_image=None, prepare_bot_file=None, send_bot_file=None, refresh_stream=None):
         self.home = Path(home)
         self.binding = binding
         self.resolve_chat = resolve_chat
@@ -26,6 +26,9 @@ class PersonalMirror:
         self.log = log
         self.prepare_images = prepare_images
         self.upload_bot_image = upload_bot_image
+        self.prepare_bot_file = prepare_bot_file
+        self.send_bot_file = send_bot_file
+        self.refresh_stream = refresh_stream
         self.speech = speech
         self.root = self.home / "plugin-data" / "dingtalk-bridge"
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -37,6 +40,7 @@ class PersonalMirror:
         self.wake = threading.Event()
         self.thread = None
         self.next_native_try = 0.0
+        self.next_pick_cleanup = 0.0
         with self.db() as con:
             con.executescript("""
                 CREATE TABLE IF NOT EXISTS cursor (id INTEGER PRIMARY KEY CHECK(id=1), seq INTEGER NOT NULL);
@@ -51,6 +55,13 @@ class PersonalMirror:
                     PRIMARY KEY(seq,part)
                 );
                 CREATE INDEX IF NOT EXISTS outgoing_state ON outgoing(state, seq);
+                CREATE TABLE IF NOT EXISTS selected_files (
+                    session TEXT NOT NULL, ref TEXT NOT NULL, name TEXT NOT NULL, data BLOB, error TEXT,
+                    selected_at REAL NOT NULL, PRIMARY KEY(session,ref)
+                );
+                CREATE TABLE IF NOT EXISTS file_outbox (
+                    seq INTEGER PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, data BLOB NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS deferred (
                     message_id TEXT PRIMARY KEY, body TEXT NOT NULL, through_seq INTEGER NOT NULL,
                     delivered INTEGER NOT NULL DEFAULT 0
@@ -114,6 +125,15 @@ class PersonalMirror:
             text = human_text(payload, with_images=with_images)
             if text is None:
                 continue
+            if self.binding.get("sync_files") and seq > self.binding.get("files_start_seq", self.binding["start_seq"]):
+                text, picked = files.take_picks(con, sid, text)
+                for i, (name, data, error) in enumerate(picked):
+                    key = f"{sid}/{admission}/file/{i}"
+                    if error:
+                        con.execute("INSERT OR IGNORE INTO outgoing(local_key,kind,body,state,error) "
+                                    "VALUES (?,'user','','media-unavailable',?)", (key,error))
+                    else:
+                        files.enqueue(con,key,"user",files.kind_of(name),name,data)
             if payload.get("attachments_v1"):
                 if not self._queue_images(con, f"{sid}/{admission}", text[:4000], payload["attachments_v1"]):
                     continue
@@ -148,6 +168,41 @@ class PersonalMirror:
         return True
 
     def _queue_bot(self, con, key, text):
+        if self.binding.get("sync_files") and "media:" in text.lower():
+            if con.execute("SELECT 1 FROM outgoing WHERE local_key=?", (key,)).fetchone():
+                return
+            force_document = "[[as_document]]" in text
+            text = text.replace("[[audio_as_voice]]", "").replace("[[as_document]]", "")
+            spans = bot_media.file_spans(self.home, text)
+            if spans:
+                self._queue_file_reply(con, key, text, spans, force_document)
+                return
+        self._queue_bot_text(con, key, text)
+
+    def _queue_file_reply(self, con, key, text, spans, force_document):
+        keys = (key if i == 0 else f"{key}/part/{i}" for i in range(len(spans) * 2 + 1))
+        offset = 0
+        seen = set()
+        for start, end, raw in spans:
+            caption = text[offset:start].strip()
+            if caption:
+                self._queue_bot_text(con, next(keys), caption)
+            offset = end
+            if raw in seen:
+                continue
+            seen.add(raw)
+            try:
+                data = files.snapshot(self.home, self.binding, raw)
+            except (OSError, ValueError):
+                self._queue_bot_text(con, next(keys), "〔附件不可用或超出大小限制〕")
+                continue
+            name = files.name_of(raw)
+            kind = "file" if force_document else files.kind_of(name)
+            files.enqueue(con, next(keys), "bot-attachment", kind, name, data)
+        if tail := text[offset:].strip():
+            self._queue_bot_text(con, next(keys), tail)
+
+    def _queue_bot_text(self, con, key, text):
         entry = con.execute("INSERT OR IGNORE INTO outgoing(local_key,kind,body) VALUES (?,'bot',?)", (key, text))
         if not entry.rowcount or "media:" not in text.lower():
             return
@@ -183,7 +238,8 @@ class PersonalMirror:
             pending = con.execute(
                 "SELECT MAX(seq) FROM outgoing WHERE kind='user' AND "
                 "(state IN ('sending','checking') OR (state='hold' AND "
-                "(trim(body)=? OR (? AND EXISTS(SELECT 1 FROM image_outbox i WHERE i.seq=outgoing.seq)))))",
+                "(trim(body)=? OR (? AND (EXISTS(SELECT 1 FROM image_outbox i WHERE i.seq=outgoing.seq) "
+                "OR EXISTS(SELECT 1 FROM file_outbox f WHERE f.seq=outgoing.seq))))))",
                 (text.strip(), bool(sources))).fetchone()[0]
             con.execute("INSERT INTO deferred(message_id,body,through_seq,human_submit,images) VALUES (?,?,?,1,?)",
                         (message_id, text, pending or 0, json.dumps(sources) if sources else None))
@@ -199,7 +255,8 @@ class PersonalMirror:
             rows = con.execute("SELECT message_id,body,human_submit,images FROM deferred AS d WHERE delivered=0 AND retry_at<=? AND NOT EXISTS "
                                "(SELECT 1 FROM outgoing o WHERE o.kind='user' AND o.seq<=d.through_seq "
                                "AND (o.state IN ('sending','checking') OR (o.state='hold' AND (trim(o.body)=trim(d.body) OR "
-                               "(d.images IS NOT NULL AND EXISTS(SELECT 1 FROM image_outbox i WHERE i.seq=o.seq)))))) "
+                               "(d.images IS NOT NULL AND (EXISTS(SELECT 1 FROM image_outbox i WHERE i.seq=o.seq) "
+                               "OR EXISTS(SELECT 1 FROM file_outbox f WHERE f.seq=o.seq))))))) "
                                "ORDER BY d.rowid", (time.time(),)).fetchall()
         for msg_id, body, human_submit, raw_images in rows:
             try:
@@ -208,6 +265,12 @@ class PersonalMirror:
                     admitted = self.inject(msg_id, body, attachments=attachments)
                 else:
                     admitted = self.inject(msg_id, body) if human_submit else self.inject(msg_id, body, legacy=True)
+            except files.AttachmentTooLarge:
+                with self.db() as con:
+                    con.execute("UPDATE deferred SET images=NULL, body=?, image_error='over-size-limit' WHERE message_id=?",
+                                (body.rstrip() + "\n〔附件超过 20 MiB，无法同步〕", msg_id))
+                self.wake.set()
+                return
             except Exception as exc:
                 self.log(f"personal: native admission deferred ({type(exc).__name__})")
                 if raw_images:
@@ -241,14 +304,21 @@ class PersonalMirror:
 
     def deliver(self, row):
         seq = row["seq"]
-        if row["kind"] in ("bot", "bot-media"):
+        if row["kind"] in ("bot", "bot-media", "bot-attachment"):
             body = row["body"]
-            if row["kind"] == "bot-media":
-                with self.db() as con:
-                    parts = con.execute("SELECT mime,data FROM image_outbox WHERE seq=? ORDER BY part", (seq,)).fetchall()
+            prepared = None
+            if row["kind"] != "bot":
                 try:
-                    sources = [self.upload_bot_image(mime, data) for mime, data in parts]
-                    body = bot_media.render(json.loads(body), sources)
+                    with self.db() as con:
+                        if row["kind"] == "bot-attachment":
+                            part = con.execute("SELECT kind,name,data FROM file_outbox WHERE seq=?", (seq,)).fetchone()
+                        else:
+                            parts = con.execute("SELECT mime,data FROM image_outbox WHERE seq=? ORDER BY part", (seq,)).fetchall()
+                    if row["kind"] == "bot-attachment":
+                        prepared = self.prepare_bot_file(part)
+                    else:
+                        sources = [self.upload_bot_image(mime, data) for mime, data in parts]
+                        body = bot_media.render(json.loads(body), sources)
                 except Exception as exc:
                     # An upload cannot create a chat message. Retry it before entering bot-in-flight.
                     attempt = row["attempts"] + 1
@@ -256,17 +326,18 @@ class PersonalMirror:
                         con.execute("UPDATE outgoing SET state=?,attempts=?,next_try=?,error=? WHERE seq=?",
                                     ("ready" if attempt < 4 else "media-unavailable", attempt,
                                      time.time() + 2 ** attempt, type(exc).__name__, seq))
-                    self.log(f"personal: robot image upload seq={seq} attempt={attempt} ({type(exc).__name__})")
+                    self.log(f"personal: robot media upload seq={seq} attempt={attempt} ({type(exc).__name__})")
                     return
             # batchSend has no personal idempotency key. Never blindly replay an ambiguous robot post.
             with self.db() as con:
                 con.execute("UPDATE outgoing SET state='bot-in-flight' WHERE seq=?", (seq,))
-            ok = self.send_bot(body)
+            ok = self.send_bot_file(*prepared) if prepared else self.send_bot(body)
             with self.db() as con:
                 con.execute("UPDATE outgoing SET state=?,body=CASE WHEN ? THEN '' ELSE body END,error=NULL WHERE seq=?",
                             ("sent" if ok else "bot-unknown", bool(ok), seq))
-                if ok and row["kind"] == "bot-media":
+                if ok and row["kind"] != "bot":
                     con.execute("DELETE FROM image_outbox WHERE seq=?", (seq,))
+                    con.execute("DELETE FROM file_outbox WHERE seq=?", (seq,))
             self.log(f"personal: robot reply seq={seq} {'delivered' if ok else 'unconfirmed'}")
             return
 
@@ -286,7 +357,10 @@ class PersonalMirror:
                         self.binding["bot_id"], "--idempotency-key", op]
                 with self.db() as con:
                     parts = con.execute("SELECT mime,data FROM image_outbox WHERE seq=? ORDER BY part", (seq,)).fetchall()
-                if parts:
+                    file = con.execute("SELECT kind,name,data FROM file_outbox WHERE seq=?", (seq,)).fetchone()
+                if file:
+                    acknowledgement = files.send_user(self.dws, self.root, args, file)
+                elif parts:
                     acknowledgement = images.send_outgoing(self.dws, self.root, args, row["body"], parts)
                 else:
                     acknowledgement = self.dws([*args, "--text", "-", "--body-stdin", "--yes"], row["body"])
@@ -316,6 +390,7 @@ class PersonalMirror:
                 con.execute("UPDATE outgoing SET state='sent',remote_id=?,body='',error=NULL WHERE seq=?",
                             (ref["openMessageId"], seq))
                 con.execute("DELETE FROM image_outbox WHERE seq=?", (seq,))
+                con.execute("DELETE FROM file_outbox WHERE seq=?", (seq,))
                 consumed = con.execute("DELETE FROM deferred WHERE message_id=?", (ref["openMessageId"],)).rowcount
             self.log(f"personal: confirmed user seq={seq} early_echo={consumed}")
         except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as exc:
@@ -328,11 +403,16 @@ class PersonalMirror:
             self.log(f"personal: seq={seq} waiting for delivery: {reason}")
 
     def tick(self):
+        if self.refresh_stream is not None:
+            self.refresh_stream()
         sid, _ = self.resolve_chat()
         if not sid:
             return False
         with self.db() as con:
             con.execute("BEGIN IMMEDIATE")
+            if time.monotonic() >= self.next_pick_cleanup:
+                con.execute("DELETE FROM selected_files WHERE selected_at<?", (time.time() - 7 * 86400,))
+                self.next_pick_cleanup = time.monotonic() + 3600
             self.capture(sid, con)
         self.settle_callbacks()
         with self.db() as con:

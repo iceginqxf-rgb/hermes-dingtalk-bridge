@@ -15,6 +15,73 @@ from bridge.register import Bridge
 
 
 class GatewayContract(unittest.TestCase):
+    def test_file_picker_wraps_authorized_selection_and_uses_the_bound_authority(self):
+        from bridge import file_hooks, files
+        from gateway import session_ancillary
+
+        ref = SimpleNamespace(session_id="room")
+        connection = SimpleNamespace(authority=SimpleNamespace(profile_id="/profiles/example"),
+                                     actor=SimpleNamespace(subject="owner"))
+        mirror = SimpleNamespace(home=Path("/profiles/example"), binding={"session_id":"room","principal":"owner"})
+        original = AsyncMock(return_value={"attached": True})
+        with patch.object(session_ancillary, "attach_file", original), patch.object(files, "remember_pick") as pick:
+            # An AsyncMock invents attributes on read. A plain coroutine retains real function semantics.
+            async def handler(*args):
+                return await original(*args)
+            session_ancillary.attach_file = handler
+            close = file_hooks.watch_picker(mirror)
+            try:
+                asyncio.run(session_ancillary.attach_file(connection, ref, {}))
+                pick.assert_called_once_with(mirror, "room", {"attached": True})
+                connection.actor.subject = "someone-else"
+                asyncio.run(session_ancillary.attach_file(connection, ref, {}))
+                connection.actor.subject = "owner"
+                connection.authority.profile_id = "/profiles/other"
+                asyncio.run(session_ancillary.attach_file(connection, ref, {}))
+                original.side_effect = PermissionError()
+                with self.assertRaises(PermissionError):
+                    asyncio.run(session_ancillary.attach_file(connection, ref, {}))
+                self.assertEqual(pick.call_count, 1)
+            finally:
+                close()
+            self.assertIs(session_ancillary.attach_file, handler)
+
+    def test_real_audio_encoder_and_robot_file_fallback(self):
+        import wave
+        from bridge import bot_media
+        from speech.transcription.audio import _find_ffmpeg_binary
+        if not _find_ffmpeg_binary():
+            self.skipTest("requires the Hermes FFmpeg runtime")
+        wav = io.BytesIO()
+        with wave.open(wav, "wb") as stream:
+            stream.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+            stream.writeframes(bytes(16000))
+        with patch.object(bot_media, "_upload", return_value="@example") as upload:
+            part = ("audio", "tone.wav", wav.getvalue())
+            key, params = bot_media.prepare_file("app-token", part)
+            self.assertEqual((key, int(params["duration"])), ("sampleAudio", 1000))
+            self.assertEqual(upload.call_args.args[2:5], ("voice", "voice.mp3", "audio/mpeg"))
+            upload.side_effect = [bot_media.UploadRejected("provider's voice limit"), "@document"]
+            key, params = bot_media.prepare_file("app-token", part)
+            self.assertEqual((key, params["fileName"]), ("sampleFile", "tone.wav"))
+            self.assertEqual(upload.call_args.args[-1], wav.getvalue())
+
+    def test_native_amr_note_remains_available_with_a_playable_copy(self):
+        from bridge import files
+        from speech.transcription.audio import _find_ffmpeg_binary
+        if not _find_ffmpeg_binary():
+            self.skipTest("requires the Hermes FFmpeg runtime")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "voice.amr"
+            # Synthetic AMR-NB 4.75 kbit/s frames, no recorded voice.
+            original = b"#!AMR\n" + (bytes([0x04]) + bytes(12)) * 50
+            path.write_bytes(original)
+            playback = files.playable_voice(path)
+            self.assertEqual(playback.suffix, ".mp3")
+            self.assertTrue(playback.read_bytes().startswith(b"ID3"))
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(files.playable_voice(path), playback)
+
     def test_final_picture_survives_source_cleanup_before_delivery(self):
         from PIL import Image
         from bridge.personal import PersonalMirror

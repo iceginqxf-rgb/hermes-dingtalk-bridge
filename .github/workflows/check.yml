@@ -13,3 +13,4 @@ jobs:
           python3 -B -m unittest discover -s tests -p 'test_personal.py' -v
           python3 -B -m unittest discover -s tests -p 'test_images.py' -v
           python3 -B -m unittest discover -s tests -p 'test_bot_media.py' -v
+          python3 -B -m unittest discover -s tests -p 'test_files.py' -v
