@@ -108,14 +108,19 @@ class BotImages(unittest.TestCase):
         service = Bridge(Mock(), self.home)
         service.personal = self.mirror
         service.token = Mock(return_value="fixture-robot-token")
-        body = "before\n\n![图片](@example)\n\nafter"
         robot = importlib.import_module("bridge.register")
-        with patch.object(robot, "_markdown_messages", return_value=[{"title":"before","text":body}]), \
-             patch.object(robot, "_post", return_value={"processQueryKey":"accepted"}) as post:
-            self.assertTrue(service.send_bot(body))
-        url, payload, headers = post.call_args.args
-        self.assertTrue(url.endswith("/robot/oToMessages/batchSend"))
-        self.assertEqual((payload["userIds"], payload["robotCode"], payload["msgKey"]),
-                         (["employee"], "paired-robot", "sampleMarkdown"))
-        self.assertEqual(json.loads(payload["msgParam"])["text"], body)
-        self.assertEqual(headers, {"x-acs-dingtalk-access-token": "fixture-robot-token"})
+        photo = "before\n\n![图片](@example)\n\nafter"
+        for body, key, params in [
+            ("收到", "sampleText", {"content": "收到"}),
+            ("OK", "sampleText", {"content": "OK"}),
+            (photo, "sampleMarkdown", {"title": "before", "text": photo}),
+        ]:
+            with self.subTest(body=body), patch.object(robot, "_post", return_value={"processQueryKey":"accepted"}) as post:
+                self.assertTrue(service.send_bot(body))
+                post.assert_called_once()
+                url, payload, headers = post.call_args.args
+                self.assertTrue(url.endswith("/robot/oToMessages/batchSend"))
+                self.assertEqual((payload["userIds"], payload["robotCode"], payload["msgKey"]),
+                                 (["employee"], "paired-robot", key))
+                self.assertEqual(json.loads(payload["msgParam"]), params)
+                self.assertEqual(headers, {"x-acs-dingtalk-access-token": "fixture-robot-token"})

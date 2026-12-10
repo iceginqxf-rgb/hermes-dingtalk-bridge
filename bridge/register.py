@@ -16,24 +16,63 @@ from .personal import PersonalMirror
 
 log = logging.getLogger("hermes.dingtalk_bridge")
 TAG = "[钉钉] "
+MESSAGE_BYTES = 4000
+MARKDOWN_HINT = re.compile(r"""
+    [\\`*_~#<>\[&|]            # Inline markup, headings, quotes or tables
+  | ^[ \t]*(?:[-+=]|\d+[.)]\s) # Lists, thematic breaks or setext headings
+  | ^(?:[ ]{4}|\t)             # Indented code
+  | [ ]{2,}$                   # Markdown hard break
+""", re.MULTILINE | re.VERBOSE)
 
 
 def _value(obj):
     return getattr(obj, "value", obj)
 
 
-def _markdown_messages(text):
-    from gateway.platforms.base_chunking import chunk_markdown_message
+def _needs_markdown(text):
+    # Most chat replies have no formatting delimiters. This also covers lean
+    # installations where Hermes' Markdown parser is unavailable.
+    if not MARKDOWN_HINT.search(text):
+        return False
+    try:
+        from markdown_it import MarkdownIt
+    except ImportError:
+        return True  # Keep the existing rich rendering for ambiguous messages.
 
-    chunks = chunk_markdown_message(text, max_length=4000, len_fn=lambda value: len(value.encode("utf-8")))
+    env = {}
+    for token in MarkdownIt("commonmark").enable(["table", "strikethrough"]).parse(text, env):
+        if token.type in ("paragraph_open", "paragraph_close"):
+            continue
+        if token.type != "inline":
+            return True
+        parts = token.children or []
+        if any(part.type not in ("text", "softbreak") for part in parts):
+            return True
+        # Markdown escapes and character references can alter ordinary text.
+        literal = "".join("\n" if part.type == "softbreak" else part.content for part in parts)
+        if literal != token.content:
+            return True
+    return bool(env.get("references"))
+
+
+def _robot_messages(text):
+    use_markdown = _needs_markdown(text)
+    chunks = [text]
+    if len(text.encode("utf-8")) > MESSAGE_BYTES:
+        from gateway.platforms.base_chunking import chunk_markdown_message
+
+        chunks = chunk_markdown_message(text, max_length=MESSAGE_BYTES, len_fn=lambda value: len(value.encode("utf-8")))
     for index, chunk in enumerate(chunks, start=1):
         if len(chunks) > 1:
             chunk = chunk.removesuffix(f" ({index}/{len(chunks)})")
+        if not use_markdown:
+            yield "sampleText", {"content": chunk}
+            continue
         lead = next((line.strip() for line in chunk.splitlines() if line.strip()), "")
         title = re.sub(r"^[#>\s]+|[*\x60|]", "", lead).strip()[:32] or "Hermes"
         if lead.startswith("![图片]("):
             title = "图片"
-        yield {"title": title, "text": chunk}
+        yield "sampleMarkdown", {"title": title, "text": chunk}
 
 
 def _post(url, payload, headers=None):
@@ -142,7 +181,7 @@ class Bridge:
         return self.access_token
 
     def send_bot(self, text):
-        return all(self.send_robot_message("sampleMarkdown", message) for message in _markdown_messages(text))
+        return all(self.send_robot_message(key, message) for key, message in _robot_messages(text))
 
     def send_robot_message(self, msg_key, message):
         b = self.personal.binding

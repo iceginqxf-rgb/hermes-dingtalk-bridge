@@ -102,23 +102,43 @@ class PublicSpeechTest(unittest.TestCase):
 
 
 class MarkdownTest(unittest.TestCase):
+    def test_native_text_includes_normal_punctuation_and_paragraphs(self):
+        for text in ("收到。🐈", "进度 2/3，稍等。\n下一步继续。", "第一段\n\n下一段",
+                     "价格 2 * 3，版本 v1.4.1", "file_name.pdf", "https://example.org/a_b?a=1&b=2"):
+            with self.subTest(text=text):
+                self.assertEqual(list(bridge._robot_messages(text)), [("sampleText", {"content": text})])
+
+    def test_short_formatted_replies_keep_markdown(self):
+        for text in ("**收到**", "_完成_", "`command`", "## 标题", "1. 一项", "> 引用", "[说明](https://example.org)",
+                     "~~完成~~", "第一列 | 第二列\n--- | ---\n一 | 二", r"字面符号 \*"):
+            with self.subTest(text=text):
+                [(key, payload)] = bridge._robot_messages(text)
+                self.assertEqual((key, payload["text"]), ("sampleMarkdown", text))
+
+    def test_long_unformatted_message_uses_bounded_native_bubbles(self):
+        text = "天气转凉" * 900 + "。"
+        messages = list(bridge._robot_messages(text))
+        self.assertGreater(len(messages), 1)
+        self.assertTrue(all(key == "sampleText" and len(p["content"].encode()) <= 4000 for key, p in messages))
+        self.assertEqual("".join(p["content"] for _, p in messages), text)
+
     def test_image_next_to_long_unspaced_text_survives_chunking(self):
         from bridge.bot_media import render
         url = "https://static.dingtalk.com/media/example_640_360.png"
         for count in range(3910, 3990, 3):
             text = render(["a" * count, 0, "b" * 440], [url])
-            chunks = list(bridge._markdown_messages(text))
-            self.assertEqual(sum(part["text"].count(f"![图片]({url})") for part in chunks), 1)
+            chunks = list(bridge._robot_messages(text))
+            self.assertEqual(sum(part["text"].count(f"![图片]({url})") for _, part in chunks), 1)
 
     def test_unchanged_short_document_and_empty_first_header(self):
         text = "开头\n\n## 结果\n\n| | 原先 | 现在 |\n| --- | --- | --- |\n| 速度 | 200 | **241** |\n\n尾段"
-        self.assertEqual(list(bridge._markdown_messages(text)), [{"title": "开头", "text": text}])
+        self.assertEqual(list(bridge._robot_messages(text)), [("sampleMarkdown", {"title": "开头", "text": text})])
 
     def test_long_table_and_fence_preserve_rows_and_trailing_text(self):
         header = "| 编号 | 值 |\n| --- | --- |"
         rows = [f"| 行{i:04d} | **中文内容** |" for i in range(300)]
         fence = "\n\n```python\n" + ("print('中文')\n" * 300) + "```\n\n尾段"
-        bodies = [p["text"] for p in bridge._markdown_messages(header + "\n" + "\n".join(rows) + fence)]
+        bodies = [p["text"] for _, p in bridge._robot_messages(header + "\n" + "\n".join(rows) + fence)]
         self.assertGreater(len(bodies), 2)
         self.assertTrue(all(len(body.encode()) <= 4000 for body in bodies))
         combined = "\n".join(bodies)

@@ -56,7 +56,7 @@ Hermes 的文件选择器调用已认证的 `file.attach`。桥接只在配对�
 
 `on_interim_message` 唤醒读取器，由 `speech.py` 以存储的显示顺序选择公共 commentary，以及工具调用旁单独发表的可见文字。它遵守 `display.interim_assistant_messages` 和 `display.show_commentary`，跳过隐藏内容、工具参数、命令输出和推理字段。是否发布中途发言还取决于模型和 Hermes 实际提交了哪些公开内容。
 
-`post_llm_call` 将同一轮已落库的中间段先入队，最终答复随后入队。机器人用应用凭据向已配对员工发送 `sampleMarkdown`。长文按 UTF-8 大小和 Markdown 结构分块，尽量保留表头和代码围栏。钉钉客户端负责最终排版。[机器人发送 API](https://open.dingtalk.com/document/development/chatbots-send-one-on-one-chat-messages-in-batches)
+`post_llm_call` 将同一轮已落库的中间段先入队，最终答复随后入队。机器人用应用凭据向已配对员工发送回复。普通文字使用 `sampleText`，由钉钉按正文宽度显示。含标题、强调、列表、代码、表格或嵌入图片的回复使用 `sampleMarkdown`。整段先选消息类型，长文再按 UTF-8 大小分块，保留表头和代码围栏。钉钉客户端负责最终排版。[机器人发送 API](https://open.dingtalk.com/document/development/chatbots-send-one-on-one-chat-messages-in-batches)
 
 启用图片同步后，中间发言和最终答复中的本机 `MEDIA:` 图片沿用 Hermes 的投递路径校验与代码示例过滤。入队时保存图片字节和它在配文中的位置，每张上限为 10 MiB，每段回复合计 40 MiB。轮到发送时用机器人应用凭据上传图片，优先使用已核实可读取的钉钉图片地址，其他情况使用钉钉支持的媒体 ID。配文与图片按原顺序进入同一份 Markdown。网关重启或原文件被清理后仍可使用队列副本，发送成功后清除副本。缺失或无法读取的图片在对应位置显示提示。[钉钉 Stream 常见问题](https://opensource.dingtalk.com/developerpedia/docs/learn/stream/faq/)
 
