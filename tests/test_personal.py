@@ -89,6 +89,69 @@ class PersonalSenderTest(unittest.TestCase):
             self.mirror.capture("room", con)
             self.assertEqual(con.execute("SELECT COUNT(*) FROM outgoing").fetchone()[0], 0)
 
+    def test_busy_correction_precedes_reply_and_receipt_swallows_only_its_own_echo(self):
+        self.admit(2, "ordinary")
+        self.mirror.queue_reply("room", "progress", "working")
+        first = self.mirror.reserve_correction("room", "room/correction/one", "correction")
+        second = self.mirror.reserve_correction("room", "room/correction/two", "correction")
+        self.mirror.queue_reply("room", "final", "answer")
+        sent = []
+
+        def dws(args, body=None):
+            if body is not None:
+                key = args[args.index("--idempotency-key") + 1]
+                sent.append(("user", body))
+                self.mirror.callback("echo-" + key, body)
+                return {"ok": True, "sendReceipt": {"openTaskId": key}}
+            key = args[args.index("--open-task-id") + 1]
+            return {"readyForMessageActions": True, "messageRef": {"openConversationId": "dm",
+                                                                   "openMessageId": "echo-" + key}}
+
+        self.mirror.dws = dws
+        self.bot.side_effect = lambda body: sent.append(("bot", body)) or True
+        self.mirror.tick()
+        self.mirror.tick()
+        self.mirror.finish_correction(second, True)
+        self.assertFalse(self.mirror.tick())
+        self.mirror.finish_correction(first, True)
+        self.mirror = self.reopen()
+        self.mirror.dws = dws
+        for _ in range(4):
+            self.mirror.tick()
+        self.assertEqual(sent, [("user", "ordinary"), ("bot", "working"), ("user", "correction"),
+                                ("user", "correction"), ("bot", "answer")])
+        self.inject.assert_not_called()
+
+    def test_refusal_falls_back_to_one_ordinary_admission_and_unknown_never_sends(self):
+        refused = self.mirror.reserve_correction("room", "room/correction/no", "again")
+        self.mirror.finish_correction(refused, False)
+        self.admit(2, "again")
+        orphan = self.mirror.reserve_correction("room", "room/correction/unconfirmed", "uncertain")
+        self.mirror.queue_reply("room", "turn", "later")
+        with self.mirror.db() as con:
+            self.assertEqual([tuple(r) for r in con.execute("SELECT body,state FROM outgoing ORDER BY seq")],
+                             [("again", "ready"), ("uncertain", "awaiting-correction"), ("later", "ready")])
+            con.execute("UPDATE outgoing SET state='sent' WHERE body='again'")
+            con.execute("UPDATE outgoing SET next_try=0 WHERE local_key=?", (orphan[0],))
+        self.mirror = self.reopen()
+        self.mirror.dws = Mock(side_effect=AssertionError("unconfirmed user text must not be sent"))
+        self.assertTrue(self.mirror.tick())
+        self.bot.assert_called_once_with("later")
+        with self.mirror.db() as con:
+            self.assertEqual(con.execute("SELECT state FROM outgoing WHERE local_key=?", (orphan[0],)).fetchone()[0],
+                             "correction-unknown")
+
+    def test_long_correction_uses_stable_parts_and_an_unpaired_session_is_ignored(self):
+        message = "a" * 4000 + "end"
+        self.assertEqual(self.mirror.reserve_correction("other", "x", message), [])
+        rows = self.mirror.reserve_correction("room", "room/correction/id", message)
+        self.assertEqual(self.mirror.reserve_correction("room", "room/correction/id", message), [])
+        self.mirror.finish_correction(rows, True)
+        with self.mirror.db() as con:
+            self.assertEqual([tuple(r) for r in con.execute("SELECT local_key,body,state FROM outgoing ORDER BY seq")],
+                             [("room/correction/id/0", "a" * 4000, "ready"),
+                              ("room/correction/id/4000", "end", "ready")])
+
     def test_ambiguous_send_reuses_key_and_two_identical_submissions_get_distinct_keys(self):
         self.admit(2, "repeat")
         self.admit(3, "repeat")

@@ -11,7 +11,7 @@
 | Mac 在机器人开口前先显示钉钉用户气泡 | 这版桌面仍需 `live-user-bubble.patch`。已开始的外部提交要插入原生记录，并与最终历史按提交 ID 合并。桌面 SDK 能观察事件，尚未公开这两个写入操作 | 打开会话观察一轮慢回复，再切走切回，确认用户气泡先出现且只出现一次。[桌面 SDK](https://github.com/NousResearch/hermes-agent/blob/84447581ed38b4d56e388ec1ce6783aac09ab88c/apps/docs/content/en/developer-guide/desktop-plugin-sdk.md) |
 | 旧格式消息的文档 | 配文写在引用前的旧记录沿用 Hermes 原有显示。文件入口可能显示完整路径，本地原件用系统查看器打开 | 点旧记录的文件入口核对原件。v1.4 起收到的可渲染 PDF 同条显示首页 |
 
-网关插件有两个需要随 Hermes 升级复测的运行时接入点。`file_hooks.py` 观察已认证的 `file.attach`，确认本人在 Hermes 选择过的文件。它也补足钉钉适配器对纯附件回调的提取。升级时还应检查会话提交和回执查询接口、数据库字段。安装器只写 profile 的插件目录。
+网关插件有三个需要随 Hermes 升级复测的运行时接入点。`file_hooks.py` 观察已认证的 `file.attach`，确认本人在 Hermes 选择过的文件。它也补足钉钉适配器对纯附件回调的提取。`corrections.py` 观察 `session_busy_controls.correct` 对桌面「打断」请求的接收结果。升级时还应检查会话提交和回执查询接口、数据库字段。安装器只写 profile 的插件目录。
 
 ## 在未打补丁的桌面上回放 PDF
 

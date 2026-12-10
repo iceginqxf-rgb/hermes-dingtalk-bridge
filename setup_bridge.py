@@ -17,7 +17,7 @@ from bridge import pairing, pdf_preview
 from bridge.pairing import SetupError
 
 PLUGIN = "dingtalk-bridge"
-FILES = ("__init__.py", "plugin.yaml", "bot_media.py", "file_hooks.py", "files.py", "images.py", "pairing.py",
+FILES = ("__init__.py", "plugin.yaml", "bot_media.py", "corrections.py", "file_hooks.py", "files.py", "images.py", "pairing.py",
          "pdf_preview.py", "pdf_first_page.js", "personal.py", "register.py", "speech.py")
 SOURCE = Path(__file__).resolve().parent / "bridge"
 SCHEMA = {

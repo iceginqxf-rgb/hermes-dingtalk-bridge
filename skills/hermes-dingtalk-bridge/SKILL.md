@@ -35,6 +35,7 @@ description: 维护 Hermes Bot Chat 与钉钉原生私聊的文字、图片、�
 | 配对等待 Hermes | 本人是否在指定 Bot Chat 用原生输入框单发口令，是否过期。检查 `finish` 的结果；它要求一个明确的本地会话及 principal |
 | 钉钉已发，桌面用户气泡晚到 | 定位 `session_admissions`。由当前 profile 的 session authority 调用 `submit` 后，活动轮应在 `session.info` 中出现 `status=started`、`automation=false`、`client.name=dingtalk` 和匹配的执行代次。若仍是 `queued`，先看上一轮。若已经开始，检查实际运行的桌面构建和会话恢复路径 |
 | 钉钉里出现两轮，或本人发言变成机器人头像 | 查 `outgoing` 的 `kind=user`、DWS 当前绑定账号和发送回执。用 `openMessageId` 关联 `deferred` 回调。相同文本可能确实由人发送了两次。核实是否还有旧桥接同时工作 |
+| 桌面在机器人工作时补了一句，钉钉只出现了后续回复 | 先读目标会话的 `config.get busy`。在「打断」模式，v1.4.2 起由插件接入已认证的 `session.redirect`。按 `outgoing.local_key` 中的 `/correction/` 查发送状态。Hermes 历史中的 `display_kind=steer` 也可能来自正在运行工具的 redirect。`correction-unknown` 表示网关接受情况需要核对。历史补发须确认原文、接收私聊和条数。 |
 | 图文缺图，或纯图片没有进入 Bot Chat | 用 `status` 核对图片同步开关。Hermes 出站查 `attachments_v1.media` 和 `outgoing.state`，`media-unavailable` 表示图片缺失、超限或校验失败。入站查 `deferred.image_error` 及待下载数，核实机器人下载权限和绑定用户对该条消息的资源读取权限。用回执和文件哈希验一张新测试图 |
 | 机器人发图后钉钉只看到本机路径 | 确认已加载 v1.2 或更新版本且已开启图片同步。查 `outgoing.kind='bot-media'`、状态和尝试次数。媒体上传连续失败四次会留下 `media-unavailable`。若已进入 `bot-in-flight` 或 `bot-unknown`，先查看原生私聊中是否已有该图片，再决定是否补发 |
 | 语音、视频或文件缺失 | 用 `status` 核对附件开关。Hermes 出站查 `file.attach` 选择回执和 `file_outbox`，钉钉入站查对应消息的 `resourceRefs` 和所属 profile 的 `attachments/dingtalk-bridge/`。机器人发送查 `bot-attachment`。以接收方打开的文件、发送者和 SHA-256 验证 |
@@ -65,7 +66,7 @@ SQL
 
 ## 暂停、升级和回退
 
-升级网关或桥接插件时，核对所属 profile 的启用状态、`file.attach`、会话提交接口、钉钉回调和所用 SQLite 字段。只升级桌面时，执行上面的「Hermes Desktop 升级后」步骤。[插件与宿主改动清单](https://github.com/iceginqxf-rgb/hermes-dingtalk-bridge/blob/main/desktop/README.md#哪些功能需要改-hermes)
+升级网关或桥接插件时，核对所属 profile 的启用状态、`file.attach`、会话提交接口、`session.redirect`、钉钉回调和所用 SQLite 字段。打断模式可通过网关中的 `busy redirect capture enabled` 日志确认桥接已接入。只升级桌面时，执行上面的「Hermes Desktop 升级后」步骤。[插件与宿主改动清单](https://github.com/iceginqxf-rgb/hermes-dingtalk-bridge/blob/main/desktop/README.md#哪些功能需要改-hermes)
 
 1. 先看当前绑定和待确认队列。等活跃投递完成后，用目标 profile 的 `hermes plugins disable dingtalk-bridge` 暂停；命名 profile 在 `hermes` 后加 `-p <名字>`。查看 CLI 的热重载结果，必要时按当前部署约定重载服务。
 2. 升级前在 profile 私有目录备份原 `plugins/dingtalk-bridge/` 和 `plugin-data/dingtalk-bridge/`。运行中的 SQLite 账本用 SQLite 备份 API 或 `.backup`；已完全停用的实例也可以整体备份数据目录。绑定和授权材料保留在本机。
