@@ -57,7 +57,7 @@ def _visible_parts(content, has_tools, sidecar, metadata, show_commentary):
     return []
 
 
-def capture(home, sid, src, queue):
+def capture(home, sid, src, queue, queue_bot):
     initial, since = queue.execute("SELECT initial_id,last_id FROM speech_cursor WHERE id=1").fetchone()
     end = src.execute("SELECT COALESCE(MAX(id),0) FROM messages").fetchone()[0]
     if end <= since:
@@ -85,6 +85,5 @@ def capture(home, sid, src, queue):
                 for row_id, uid, content, has_tools, sidecar, metadata in rows:
                     for index, text in enumerate(_visible_parts(content, has_tools, sidecar, metadata, show)):
                         key = f"{sid}/speech/{uid or row_id}/{index}"
-                        queue.execute("INSERT OR IGNORE INTO outgoing(local_key,kind,body) VALUES (?,'bot',?)",
-                                      (key, text))
+                        queue_bot(queue, key, text)
     queue.execute("UPDATE speech_cursor SET last_id=? WHERE id=1", (end,))

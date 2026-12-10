@@ -11,7 +11,7 @@ import urllib.request
 from contextlib import closing
 from pathlib import Path
 
-from . import images, pairing, speech
+from . import bot_media, images, pairing, speech
 from .personal import PersonalMirror
 
 log = logging.getLogger("hermes.dingtalk_bridge")
@@ -31,6 +31,8 @@ def _markdown_messages(text):
             chunk = chunk.removesuffix(f" ({index}/{len(chunks)})")
         lead = next((line.strip() for line in chunk.splitlines() if line.strip()), "")
         title = re.sub(r"^[#>\s]+|[*\x60|]", "", lead).strip()[:32] or "Hermes"
+        if lead.startswith("![图片]("):
+            title = "图片"
         yield {"title": title, "text": chunk}
 
 
@@ -62,8 +64,9 @@ class Bridge:
             binding = pairing.read_json(pairing.data_dir(self.home) / "personal.json")
             if binding.get("binding_version") != 1:
                 return None
-            self.personal = PersonalMirror(self.home, binding, self.target, self.send_bot,
-                                           self.admit_native, log.info, speech=speech, prepare_images=self.prepare_images)
+            self.personal = PersonalMirror(self.home, binding, self.target, self.send_bot, self.admit_native,
+                                           log.info, speech=speech, prepare_images=self.prepare_images,
+                                           upload_bot_image=lambda mime, data: bot_media.upload(self.token(), mime, data))
             if self.in_gateway:
                 self.personal.start()
             return self.personal
@@ -114,7 +117,7 @@ class Bridge:
                     "robotCode": b["robot_code"], "userIds": [uid], "msgKey": "sampleMarkdown",
                     "msgParam": json.dumps(message, ensure_ascii=False)
                 }, {"x-acs-dingtalk-access-token": self.token()})
-                if any(uid in (resp.get(k) or []) for k in
+                if not resp.get("processQueryKey") or any(uid in (resp.get(k) or []) for k in
                        ("flowControlledStaffIdList", "invalidStaffIdList", "filteredStaffIdList")):
                     return False
         except Exception as exc:
