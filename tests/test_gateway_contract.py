@@ -2,6 +2,7 @@
 
 import asyncio
 import io
+import shutil
 import sqlite3
 import tempfile
 import threading
@@ -15,6 +16,41 @@ from bridge.register import Bridge
 
 
 class GatewayContract(unittest.TestCase):
+    def test_pdf_first_page_and_original_share_the_prompt_without_adding_a_vision_input(self):
+        from PIL import Image
+        from agent.context_references import format_reference_value
+        from agent.history_commentary import _owning_home
+        from gateway.session_ingress_media import admit_attachments
+        from bridge import files, pdf_preview
+
+        if not pdf_preview.renderer():
+            self.skipTest("PDFKit or pdftoppm required")
+        with tempfile.TemporaryDirectory() as tmp, _owning_home(Path(tmp)):
+            fixture = Path(__file__).parent / "fixtures" / "two-pages.pdf"
+            def fetch(mid, source, directory, i):
+                return Path(shutil.copyfile(fixture, directory / "download")), "季度 报告.pdf"
+            [part] = files.stage_incoming(SimpleNamespace(home=Path(tmp)), "msg:pdf", [{"kind": "file"}], fetch)
+            original = Path(part["path"])
+            self.assertEqual(original.read_bytes(), fixture.read_bytes())
+            with Image.open(part["cover"]) as cover:
+                self.assertLessEqual(max(cover.size), pdf_preview.LONG_EDGE)
+                red, _, blue = cover.convert("RGB").getpixel((20, 20))
+                self.assertGreater(red, blue + 60)  # Page one is red, page two is blue.
+            fields = files.prompt_fields("[钉钉] 季报", [part])
+            pdf_ref = "@file:" + format_reference_value(str(original))
+            cover_ref = "@file:" + format_reference_value(part["cover"])
+            self.assertEqual(fields, {"text": f"{pdf_ref}\n{cover_ref}\n\n[钉钉] 季报"})
+            self.assertEqual(admit_attachments(fields.get("attachments")), {})
+
+            # Ten user photos already occupy every vision slot. The cover still displays.
+            photo = Path(tmp) / "photo.png"
+            Image.new("RGB", (2, 2), "green").save(photo)
+            photos = [{"kind": "image", "path": str(photo), "mime": "image/png"}] * 10
+            mixed = files.prompt_fields("[钉钉] 混合", [*photos[:5], part, *photos[5:]])
+            self.assertEqual(len(mixed["attachments"]), 10)
+            self.assertEqual(mixed["text"].splitlines()[5:7], [pdf_ref, cover_ref])
+            self.assertEqual(mixed["text"].count(cover_ref), 1)
+
     def test_incoming_files_use_the_desktop_composer_attachment_block(self):
         from bridge import files
         parts = [{"kind": "audio", "path": "/examples/sound.mp3"},
@@ -205,6 +241,14 @@ class GatewayContract(unittest.TestCase):
                 self.assertEqual(request.payload, {"text":"[钉钉] 第一条", "client":{"name":"dingtalk"}})
                 self.assertEqual(request.intent, "queue")
                 self.assertEqual(request.request_id, authority.submit.await_args_list[0].args[1].request_id)
+                # The gateway committed this DM before the bridge lost the ACK. Even if the
+                # old submission had no cover, the renderer must not start a second turn.
+                lookup = Mock(return_value=object())
+                authority.persistence = SimpleNamespace(admissions=SimpleNamespace(find=lookup))
+                with patch("bridge.files.prompt_fields", side_effect=AssertionError):
+                    self.assertTrue(service.admit_native("msg:77", "第一条",
+                                                        attachments=[{"kind":"file","path":"/fixture.pdf"}]))
+                lookup.assert_called_once_with(principal_id="owner", session_id="session", request_id=request.request_id)
                 live.route = "other"
                 self.assertFalse(service.admit_native("msg:78", "second"))
                 ctx._gateway_injection_allowed.return_value = False

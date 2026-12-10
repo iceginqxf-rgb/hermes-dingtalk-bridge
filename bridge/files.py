@@ -10,6 +10,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from . import pdf_preview
+
 # DingTalk's single-request robot media upload limit.
 MAX_BYTES = 20 * 1024 * 1024
 _AUDIO = {".aac", ".amr", ".caf", ".flac", ".m4a", ".mp3", ".oga", ".ogg", ".opus", ".wav"}
@@ -159,6 +161,8 @@ def incoming(raw):
 def incoming_name(path, name, kind):
     """DingTalk voice callbacks can omit the filename even for AAC or MP3 bytes."""
     name = name_of(name)
+    if kind == "file" and not Path(name).suffix and pdf_preview.has_pdf_header(path):
+        return name_of(name + ".pdf")
     if kind not in ("audio", "video"):
         return name
     with path.open("rb") as handle:
@@ -205,8 +209,11 @@ def stage_incoming(mirror, mid, sources, download):
                 fetched.chmod(0o600)
                 os.replace(fetched, path)
         preview = playable_voice(path)
-        staged.append({"kind": source["kind"], "path": str(preview),
-                       "mime": mimetypes.guess_type(preview.name)[0] or "application/octet-stream"})
+        part = {"kind": source["kind"], "path": str(preview),
+                "mime": mimetypes.guess_type(preview.name)[0] or "application/octet-stream"}
+        if source["kind"] == "file" and (cover := pdf_preview.first_page(path)):
+            part["cover"] = str(cover)
+        staged.append(part)
     return staged
 
 
@@ -298,7 +305,16 @@ def prompt_fields(text, parts):
     photos = [{"path": part["path"], "mime": part["mime"]} for part in parts if part["kind"] == "image"]
     fields = images.prompt_fields("", photos) if photos else {}
     photo_refs = iter(fields.get("text", "").strip().splitlines())
-    refs = [next(photo_refs) if p["kind"] == "image" else "@file:" + format_reference_value(p["path"]) for p in parts]
+    refs = []
+    for part in parts:
+        if part["kind"] == "image":
+            refs.append(next(photo_refs))
+        else:
+            refs.append("@file:" + format_reference_value(part["path"]))
+            if part.get("cover"):
+                # The file picker renders a .jpg file ref inline, in both a started
+                # receipt and history. The cover needs no separate vision slot.
+                refs.append("@file:" + format_reference_value(part["cover"]))
     # Hermes lifts only the leading file block into the composer's attachment row.
     fields["text"] = "\n\n".join(filter(None, ("\n".join(refs), text.rstrip())))
     return fields

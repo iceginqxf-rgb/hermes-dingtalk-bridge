@@ -13,11 +13,12 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from bridge import pairing
+from bridge import pairing, pdf_preview
 from bridge.pairing import SetupError
 
 PLUGIN = "dingtalk-bridge"
-FILES = ("__init__.py", "plugin.yaml", "bot_media.py", "file_hooks.py", "files.py", "images.py", "pairing.py", "personal.py", "register.py", "speech.py")
+FILES = ("__init__.py", "plugin.yaml", "bot_media.py", "file_hooks.py", "files.py", "images.py", "pairing.py",
+         "pdf_preview.py", "pdf_first_page.js", "personal.py", "register.py", "speech.py")
 SOURCE = Path(__file__).resolve().parent / "bridge"
 SCHEMA = {
     "sessions": "id session_key source created_source chat_type archived",
@@ -154,6 +155,7 @@ def main(argv=None):
             check_schema(home)
             print("Hermes 数据库具备桥接所需字段。")
             print("DWS 可执行文件", dws_path(args.dws))
+            print("PDF 首页缩略图", pdf_preview.renderer() or "未找到渲染工具，PDF 仍可作为原文件打开。")
             missing = [k for k in ("DINGTALK_CLIENT_ID", "DINGTALK_CLIENT_SECRET") if not pairing.profile_setting(home, k)]
             if missing:
                 raise SetupError("当前 profile 缺少 " + ", ".join(missing))
