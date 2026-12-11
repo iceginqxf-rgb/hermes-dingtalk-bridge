@@ -237,13 +237,15 @@ def stage_parts(mirror, transport, mid, sources):
     return out
 
 
-def enroll(home, profile):
+def enroll(home, profile, *, use_hermes_adapter=False):
     cli = shutil.which("lark-cli") or str(Path.home() / ".local/bin/lark-cli")
     transport = Transport({"cli": cli, "profile": profile})
     workspace = transport.call(["config", "show"], json_flag=False)["workspace"]
     if workspace not in ("local", "hermes"):
         raise ValueError("请在本机或 Hermes 的飞书 CLI 工作区内完成配对")
     state = transport.call(["auth", "status", "--verify"])
+    if use_hermes_adapter and pairing.profile_setting(home, "FEISHU_APP_ID") != state["appId"]:
+        raise ValueError("所选飞书应用与当前 Hermes 适配器的应用 ID 不一致")
     user = state["identities"]["user"]
     if state["brand"] != "feishu" or not user.get("available") or not state["identities"]["bot"]["available"]:
         raise ValueError("飞书用户和机器人授权必须均有效")
@@ -265,10 +267,15 @@ def enroll(home, profile):
             existing = pairing.read_json(path)
             if {k: existing.get(k) for k in value} != value or existing.get("workspace", workspace) != workspace:
                 raise ValueError("该桥接已绑定其他身份，请先查看现有绑定")
-            if "workspace" not in existing:
-                pairing.write_private(path, {**existing, "workspace": workspace})
+            updated = {**existing, "workspace": workspace}
+            if use_hermes_adapter:
+                updated["ingress"] = "hermes"
+            if updated != existing:
+                pairing.write_private(path, updated)
         else:
             value["start_ms"] = int(time.time() * 1000)
             value["workspace"] = workspace
+            if use_hermes_adapter:
+                value["ingress"] = "hermes"
             pairing.write_private(path, value)
     return bot.get("app_name", "")

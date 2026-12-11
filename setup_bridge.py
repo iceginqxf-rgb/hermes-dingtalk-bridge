@@ -148,7 +148,9 @@ def main(argv=None):
         commands.add_parser(name)
     commands.add_parser("images").add_argument("setting", choices=("on", "off"))
     commands.add_parser("files").add_argument("setting", choices=("on", "off"))
-    commands.add_parser("feishu").add_argument("--profile", required=True, help="已授权的飞书 lark-cli profile")
+    feishu = commands.add_parser("feishu")
+    feishu.add_argument("--profile", required=True, help="已授权的飞书 lark-cli profile")
+    feishu.add_argument("--use-hermes-adapter", action="store_true", help="复用此 profile 已连接的飞书适配器")
     pair = commands.add_parser("pair")
     bot = pair.add_mutually_exclusive_group(required=True)
     bot.add_argument("--bot", help="钉钉机器人的准确显示名")
@@ -192,7 +194,7 @@ def main(argv=None):
             print("已保存附件同步设置，重载该 profile 的桥接后对新消息生效。")
         elif args.command == "feishu":
             from bridge.feishu_transport import enroll
-            print("已绑定飞书私聊", enroll(home, args.profile))
+            print("已绑定飞书私聊", enroll(home, args.profile, use_hermes_adapter=args.use_hermes_adapter))
         elif args.command == "finish":
             print("配对完成，新消息将开始同步。" if pairing.finish(home) else "已经完成配对。")
         else:

@@ -1,3 +1,4 @@
+import asyncio
 import io
 import json
 import os
@@ -6,7 +7,8 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
 
 from bridge import feishu
 from bridge.feishu_transport import Transport, message_parts
@@ -27,6 +29,48 @@ class FeishuBridgeTests(unittest.TestCase):
 
     def relay(self):
         return feishu.FeishuRelay(self.m, self.binding, self.inject)
+
+    def test_native_adapter_claims_each_paired_dm_once_before_batching(self):
+        self.binding["ingress"] = "hermes"
+        relay = self.relay()
+        original = AsyncMock()
+        adapter = SimpleNamespace(_app_id="app", _process_inbound_message=original)
+        wrong = SimpleNamespace(_app_id="other", _process_inbound_message=original)
+        relay.use_adapter(wrong)
+        self.assertIs(wrong._process_inbound_message, original)
+        relay.use_adapter(adapter)
+
+        def deliver(mid="om_one", uid="human", chat="private", kind="p2p", created=10001, bot=False):
+            asyncio.run(adapter._process_inbound_message(
+                message_id=mid, message=SimpleNamespace(chat_id=chat, create_time=str(created)),
+                sender_id=SimpleNamespace(open_id=uid), chat_type=kind, is_bot=bot, data=None))
+
+        deliver()
+        deliver()
+        deliver("om_two")
+        original.assert_not_awaited()
+        for override in ({"uid": "other"}, {"chat": "other"}, {"kind": "group"}, {"bot": True},
+                         {"created": 1}, {"mid": None}):
+            deliver(**override)
+        self.assertEqual(original.await_count, 6)
+        with self.m.db() as db:
+            self.assertEqual([r[0] for r in db.execute("SELECT mid FROM feishu_in ORDER BY rowid")],
+                             ["om_one", "om_two"])
+        relay.use_adapter(None)
+        self.assertIs(adapter._process_inbound_message, original)
+        relay.use_adapter(adapter)
+        relay.close()
+        self.assertIs(adapter._process_inbound_message, original)
+
+    def test_native_adapter_mode_keeps_history_recovery_without_starting_a_second_socket(self):
+        self.binding["ingress"] = "hermes"
+        relay = self.relay()
+        with patch.object(relay.transport, "verify_account"), patch.object(relay, "listen") as listen, \
+             patch.object(relay.reactions, "run"), patch.object(relay, "catch_up", side_effect=relay.stop.set) as recover, \
+             patch.object(relay, "send_one", return_value=True), patch.object(relay, "accept_one"):
+            relay.run()
+        recover.assert_called_once()
+        listen.assert_not_called()
 
     def test_live_subscription_reconnects_after_clean_eof(self):
         relay = self.relay()

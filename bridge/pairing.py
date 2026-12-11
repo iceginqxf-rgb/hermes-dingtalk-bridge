@@ -148,12 +148,21 @@ def finish(home):
             raise SetupError("还未收到所选钉钉机器人私聊中的本人确认。请检查 Stream、允许用户和插件启用状态。")
         with closing(source_db(home)) as src:
             src.execute("BEGIN")
+            # A profile's registered Bot Chat may have been created before Desktop adopted it.
+            # Keep the desktop-origin rule on older databases without a title registry.
+            registered = None
+            if any(row[1] == "title" for row in src.execute("PRAGMA table_info(sessions)")):
+                named = src.execute("SELECT id FROM sessions WHERE title='Bot Chat' AND archived=0 "
+                                    "AND source='local' AND chat_type='dm' LIMIT 2").fetchall()
+                if len(named) == 1:
+                    registered = named[0][0]
             rows = src.execute("""
                 SELECT s.id, s.session_key, a.principal_id, a.payload_json
                 FROM session_admissions a JOIN sessions s ON s.id=a.target_session_id
-                WHERE a.seq>? AND s.archived=0 AND s.source='local' AND s.created_source='desktop'
+                WHERE a.seq>? AND s.archived=0 AND s.source='local'
+                  AND (s.created_source='desktop' OR (s.created_source='cli' AND s.id=?))
                   AND s.chat_type='dm' AND s.session_key IS NOT NULL
-            """, (p["since"],))
+            """, (p["since"], registered))
             matches = {(sid, key, principal) for sid, key, principal, raw in rows
                        if key and principal and human_text(json.loads(raw)) == p["phrase"]}
             if len(matches) != 1:

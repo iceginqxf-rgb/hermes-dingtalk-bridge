@@ -124,6 +124,21 @@ print(json.dumps(data))
         self.src.commit()
         self.assertEqual(self.bridge.target(), (None, None))
 
+    def test_desktop_can_pair_the_existing_cli_created_bot_chat(self):
+        self.src.execute("ALTER TABLE sessions ADD COLUMN title TEXT")
+        self.src.execute("UPDATE sessions SET created_source='cli'")
+        self.src.execute("UPDATE sessions SET title='Bot Chat' WHERE id='room'")
+        self.src.commit()
+        code = self.begin()
+        self.event(code)
+        self.admit(code, session="other")
+        self.admit(code, session="room", surface_v1={"client": {"kind": "cli"}})
+        with self.assertRaises(pairing.SetupError):
+            pairing.finish(self.home)
+        self.admit(code, session="room")
+        self.assertTrue(pairing.finish(self.home))
+        self.assertEqual(pairing.read_json(self.root / "personal.json")["session_id"], "room")
+
     def test_wrong_account_robot_chat_and_automation_cannot_enroll(self):
         code = self.begin()
         self.assertEqual(self.begin(), code)

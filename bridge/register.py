@@ -126,7 +126,7 @@ class Bridge:
                 self.close_redirects = corrections.watch_redirects(self.personal)
                 if binding.get("sync_files"):
                     self.close_picker = file_hooks.watch_picker(self.personal)
-                    self.refresh_stream()
+                self.refresh_stream()
                 self.personal.start()
             return self.personal
 
@@ -153,7 +153,7 @@ class Bridge:
                 self.close_stream()
 
     def refresh_stream(self):
-        if (not self.in_gateway or not self.personal.binding.get("sync_files") or self.stop.is_set()
+        if (not self.in_gateway or self.stop.is_set()
                 or time.monotonic() < self.next_stream_check):
             return
         self.next_stream_check = time.monotonic() + 3
@@ -163,8 +163,13 @@ class Bridge:
             return
         from hermes_constants import get_default_hermes_root
         profile = None if self.home == get_default_hermes_root() else self.home.name
-        adapter = next((adapter for platform, adapter in runner._adapters_for_profile(profile).items()
-                        if _value(platform) == "dingtalk"), None)
+        adapters = {_value(platform): adapter for platform, adapter in runner._adapters_for_profile(profile).items()}
+        relay = getattr(self.personal, "feishu", None)
+        if relay and relay.native_ingress:
+            relay.use_adapter(adapters.get("feishu"))
+        if not self.personal.binding.get("sync_files"):
+            return
+        adapter = adapters.get("dingtalk")
         if adapter is self.stream_adapter or not hasattr(adapter, "_extract_text"):
             return
         if self.close_stream:
