@@ -64,6 +64,7 @@ SQL
 - 飞书进站按消息 ID 查看 `feishu_in`。`admitted` 表示已提交给 Thor，`echo` 表示镜像的本人消息已关联发送回执。实时通道使用 `im.message.receive_v1` 长连接，重连和周期校验从 `feishu_meta.history_sec` 续读该私聊。
 - 飞书进站慢、回复快时，先用绑定工作区的 `lark-cli --profile <profile> event status --current --json` 核对事件总线和 `im.message.receive_v1` 消费者数。将 `feishu_in.created_ms` 与同一消息的 Hermes 入站或钉钉镜像首发时间比对。1.5.0 在 Mac 上可能在监听满 30 分钟后出现 `thor-feishu-events raised PermissionError`，随后靠五分钟一次的历史补读发现消息。1.5.1 起监听常驻，退出后会重新订阅。重载后核对应有一个消费者，并用一条获准的原生飞书消息验收入站延迟及去重。
 - 飞书出站按 `feishu_out.local_key`、`role`、`state` 和 `remote_id` 核对。遇到 `failed` 先查拒绝码，遇到 `uncertain` 先核对实际私聊。手动删除账本或换幂等键可能导致重复。上传报权限错误时检查相应身份的 IM 资源权限。
+- 飞书缺少 🤔 时，核对机器人应用身份权限 `im:message.reactions:write_only`。1.5.2 起按原消息 ID 查 `feishu_thinking`，并比对相同会话和本人的 `session_admissions.status`。排队期间等待，实际开始后发送一次，回复后保留。已接受的插话可直接标记。分段与附件共用一枚回执。`sent` 保存 `reaction_id`，`sending` 或 `unconfirmed` 时先在原消息核对表情和署名，勿重放对话。飞书聊天内容与表情独立投递。
 - 飞书 CLI 返回 `not_configured` 时，用绑定的命名 profile 确认授权工作区。网关内的 CLI 可能自动选择 Hermes 专属工作区。保留原绑定和首次启用时间，在原授权环境核对应用与账号后重载。Mac 上的即时用户气泡沿用原桌面补丁。
 
 - 新环境无需账号即可执行安装、回执和图片传输测试，分别运行 `python3 -B -m unittest discover -s tests -p 'test_setup.py'`，以及同一命令下的 `test_personal.py`、`test_images.py` 和 `test_bot_media.py`。

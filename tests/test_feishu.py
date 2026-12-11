@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import sqlite3
 import tempfile
 import time
 import unittest
@@ -17,7 +18,7 @@ class FeishuBridgeTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name)
-        self.owner = {"session_id": "session", "principal": "owner", "start_seq": 0}
+        self.owner = {"session_id": "session", "session_key": "route", "principal": "owner", "start_seq": 0}
         self.m = PersonalMirror(self.home, self.owner, lambda: ("session", "route"), Mock(), Mock(), Mock())
         self.m.capture = Mock()
         self.binding = {**self.owner, "app_id": "app", "bot_id": "robot", "user_id": "human", "cli": "lark",
@@ -124,6 +125,78 @@ class FeishuBridgeTests(unittest.TestCase):
         self.inject.assert_called_once_with("om_native", "same", platform="feishu", attachments=[])
         with self.m.db() as db:
             self.assertEqual(dict(db.execute("SELECT mid,state FROM feishu_in")), {"om_echo":"echo","om_native":"admitted"})
+            self.assertEqual([tuple(row) for row in db.execute("SELECT mid,source_id FROM feishu_thinking")],
+                             [("om_native", '["plugin","dingtalk-bridge","route","feishu","om_native"]')])
+
+    def test_thinking_waits_for_the_matching_turn_to_start(self):
+        relay = self.relay()
+        src = sqlite3.connect(self.home / "state.db")
+        self.addCleanup(src.close)
+        src.execute("CREATE TABLE session_admissions(admission_id,request_id,target_session_id,principal_id,status,outcome)")
+        source = relay.reactions.native("feishu", "om_test")
+        for sid, principal, status in (("elsewhere", "owner", "started"), ("session", "wrong", "started"),
+                                       ("session", "owner", "queued")):
+            src.execute("INSERT INTO session_admissions VALUES (?,?,?,?,?,NULL)", ("admit", source[1], sid, principal, status))
+        src.commit()
+        with self.m.db() as db:
+            relay.reactions.record(db, source, "om_test")
+        relay.transport.thinking = Mock(return_value={"reaction_id": "reaction", "operator": {"operator_type": "app"},
+                                                      "reaction_type": {"emoji_type": "THINKING"}})
+        self.assertTrue(relay.reactions.step())
+        relay.transport.thinking.assert_not_called()
+        src.execute("UPDATE session_admissions SET status='started' WHERE status='queued'")
+        src.commit()
+        with self.m.db() as db:
+            db.execute("UPDATE feishu_thinking SET next_try=0")
+        self.assertTrue(relay.reactions.step())
+        relay.transport.thinking.assert_called_once_with("om_test")
+        self.assertFalse(self.relay().reactions.step())
+        with self.m.db() as db:
+            self.assertEqual(tuple(db.execute("SELECT state,reaction_id FROM feishu_thinking").fetchone()),
+                             ("sent", "reaction"))
+
+    def test_mirrored_reactions_apply_only_to_the_first_human_bubble(self):
+        relay = self.relay()
+        relay.peer("dingtalk", "with/a/slash", "x" * 4000, [])
+        with self.m.db() as db:
+            feishu.put_text(db, "session/admit/0", "user", "desktop")
+            feishu.put_text(db, "session/correction/change/0", "user", "redirect")
+            feishu.put_text(db, "session/assistant/0", "bot", "done")
+        mids = ["om_part1", "om_part2", "om_desktop", "om_redirect", "om_bot"]
+        relay.transport.send = Mock(side_effect=[{"chat_id": "private", "message_id": mid} for mid in mids])
+        for mid in mids:
+            self.assertTrue(relay.send_one())
+        with self.m.db() as db:
+            rows = [tuple(row) for row in db.execute("SELECT origin,source_id,mid FROM feishu_thinking ORDER BY rowid")]
+            self.assertEqual(rows, [("request", '["plugin","dingtalk-bridge","route","with/a/slash"]', "om_part1"),
+                                    ("admission", "admit", "om_desktop"), ("redirect", "change", "om_redirect")])
+
+    def test_optional_reaction_failure_does_not_redeliver_a_message(self):
+        relay = self.relay()
+        with self.m.db() as db:
+            feishu.put_text(db, "session/correction/change/0", "user", "redirect")
+        relay.transport.send = Mock(return_value={"chat_id": "private", "message_id": "om_redirect"})
+        self.assertTrue(relay.send_one())
+        relay.transport.thinking = Mock(side_effect=feishu.ApiError(99991672))
+        self.assertTrue(relay.reactions.step())
+        restarted = self.relay()
+        self.assertFalse(restarted.send_one())
+        self.assertFalse(restarted.reactions.step())
+        self.inject.assert_not_called()
+        with self.m.db() as db:
+            self.assertEqual(db.execute("SELECT state FROM feishu_thinking").fetchone()[0], "unconfirmed")
+            self.assertEqual(db.execute("SELECT state FROM feishu_out").fetchone()[0], "sent")
+
+    def test_reaction_uses_bot_identity_and_original_message(self):
+        transport = Transport(self.binding)
+        transport.call = Mock()
+        transport.thinking("om_original")
+        args, kwargs = transport.call.call_args
+        self.assertEqual(args[0], ["api", "POST", "/open-apis/im/v1/messages/om_original/reactions", "--as", "bot",
+                                   "--data", "-"])
+        self.assertEqual(json.loads(kwargs["body"]), {"reaction_type": {"emoji_type": "THINKING"}})
+        with self.assertRaises(ValueError):
+            transport.thinking("om_invalid/path")
 
     def test_rich_input_never_fetches_arbitrary_resource_urls(self):
         data={"zh_cn":{"title":"caption","content":[[{"tag":"text","text":"part"},{"tag":"img","image_key":"img_v3_x"}]]}}

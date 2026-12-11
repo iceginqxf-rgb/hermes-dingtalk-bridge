@@ -17,7 +17,8 @@ from bridge import pairing, pdf_preview
 from bridge.pairing import SetupError
 
 PLUGIN = "dingtalk-bridge"
-FILES = ("__init__.py", "plugin.yaml", "bot_media.py", "corrections.py", "feishu.py", "feishu_transport.py", "file_hooks.py", "files.py", "images.py", "pairing.py",
+FILES = ("__init__.py", "plugin.yaml", "bot_media.py", "corrections.py", "feishu.py", "feishu_reactions.py",
+         "feishu_transport.py", "file_hooks.py", "files.py", "images.py", "pairing.py",
          "pdf_preview.py", "pdf_first_page.js", "personal.py", "register.py", "speech.py")
 SOURCE = Path(__file__).resolve().parent / "bridge"
 SCHEMA = {
@@ -132,6 +133,8 @@ def status(home):
                 if con.execute("SELECT 1 FROM sqlite_master WHERE name='feishu_meta'").fetchone():
                     print("飞书出站", dict(con.execute("SELECT state,COUNT(*) FROM feishu_out GROUP BY state")))
                     print("飞书入站", dict(con.execute("SELECT state,COUNT(*) FROM feishu_in GROUP BY state")))
+                    if con.execute("SELECT 1 FROM sqlite_master WHERE name='feishu_thinking'").fetchone():
+                        print("飞书思考表情", dict(con.execute("SELECT state,COUNT(*) FROM feishu_thinking GROUP BY state")))
                 else:
                     print("飞书已配对，等待该 profile 的网关载入桥接。")
 

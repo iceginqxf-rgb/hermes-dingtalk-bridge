@@ -77,6 +77,12 @@ class Transport:
         data = self.api("user", "GET", "/open-apis/im/v1/messages/" + mid)
         return next(row for row in data["items"] if row["message_id"] == mid)
 
+    def thinking(self, mid):
+        if not re.fullmatch(r"om_[A-Za-z0-9_-]+", mid):
+            raise ValueError("invalid Feishu message ID")
+        return self.call(["api", "POST", f"/open-apis/im/v1/messages/{mid}/reactions", "--as", "bot", "--data", "-"],
+                         body=json.dumps({"reaction_type": {"emoji_type": "THINKING"}}), timeout=10)
+
     def download(self, mid, source, directory, index):
         kind = "image" if source["kind"] == "image" else "file"
         self.call(["im", "+messages-resources-download", "--as", "user", "--message-id", mid,

@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 from . import files, images
+from .feishu_reactions import ThinkingReceipts
 from .feishu_transport import ApiError, Transport, message_parts, stage_parts
 
 
@@ -62,12 +63,13 @@ def put_text(db, key, role, text):
 
 
 class FeishuRelay:
-    def __init__(self, mirror, binding, inject):
+    def __init__(self, mirror, binding, inject, plugin_id="dingtalk-bridge"):
         self.mirror = mirror
         self.binding = binding
         self.inject = inject
         self.transport = Transport(binding)
         self.stop = threading.Event()
+        self.reactions = ThinkingReceipts(mirror, self.transport, plugin_id, self.stop)
         self.wake = threading.Event()
         self.reconcile = threading.Event()
         self.listener = None
@@ -93,6 +95,10 @@ class FeishuRelay:
                     state TEXT NOT NULL DEFAULT 'pending', retry_at REAL NOT NULL DEFAULT 0, error TEXT);
                 CREATE INDEX IF NOT EXISTS feishu_in_state ON feishu_in(state,created_ms);
                 CREATE TABLE IF NOT EXISTS feishu_peer(origin TEXT PRIMARY KEY);
+                CREATE TABLE IF NOT EXISTS feishu_thinking(origin TEXT NOT NULL, source_id TEXT NOT NULL,
+                    mid TEXT NOT NULL UNIQUE, state TEXT NOT NULL DEFAULT 'pending', created REAL NOT NULL,
+                    next_try REAL NOT NULL DEFAULT 0, reaction_id TEXT, error TEXT, PRIMARY KEY(origin, source_id));
+                CREATE INDEX IF NOT EXISTS feishu_thinking_state ON feishu_thinking(state, next_try);
             """)
             db.execute("BEGIN IMMEDIATE")
             if not db.execute("SELECT 1 FROM feishu_meta WHERE id=1").fetchone():
@@ -238,6 +244,10 @@ class FeishuRelay:
                     state = "admitted"
             with self.mirror.db() as db:
                 db.execute("UPDATE feishu_in SET state=?,error=NULL WHERE mid=?", (state, mid))
+                if state == "admitted":
+                    self.reactions.record(db, self.reactions.native("feishu", mid), mid)
+            if state == "admitted":
+                self.reactions.wake.set()
             return True
         except Exception as exc:
             with self.mirror.db() as db:
@@ -267,6 +277,10 @@ class FeishuRelay:
                 db.execute("UPDATE feishu_out SET state='sent',remote_id=?,body='',error=NULL WHERE seq=?",
                            (receipt["message_id"], seq))
                 db.execute("DELETE FROM feishu_media WHERE seq=?", (seq,))
+                if row["role"] == "user":
+                    self.reactions.record(db, self.reactions.mirrored(row["local_key"]), receipt["message_id"])
+            if row["role"] == "user":
+                self.reactions.wake.set()
             return True
         except Exception as exc:
             # An explicit provider rejection created no bubble. Preserve its payload for repair.
@@ -322,6 +336,7 @@ class FeishuRelay:
     def close(self):
         self.stop.set()
         self.wake.set()
+        self.reactions.wake.set()
         with self.lock:
             if self.listener is not None:
                 self.listener.stdin.close()
@@ -338,12 +353,16 @@ class FeishuRelay:
             else:
                 return
             listener = None
+            reactions = None
             while not self.stop.is_set():
                 try:
                     now = time.monotonic()
                     if not self.last_auth or now - self.last_auth > 60:
                         self.transport.verify_account()
                         self.last_auth = now
+                    if reactions is None or not reactions.is_alive():
+                        reactions = threading.Thread(target=self.reactions.run, name="thor-feishu-reactions", daemon=True)
+                        reactions.start()
                     if listener is None or not listener.is_alive():
                         if listener is not None:
                             self.mirror.log("Feishu event listener stopped; restarting")
@@ -370,3 +389,6 @@ class FeishuRelay:
                 self.wake.clear()
             if listener is not None:
                 listener.join(timeout=5)
+            if reactions is not None:
+                self.reactions.wake.set()
+                reactions.join(timeout=12)

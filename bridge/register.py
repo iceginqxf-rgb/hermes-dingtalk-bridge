@@ -119,7 +119,7 @@ class Bridge:
                     feishu_binding = pairing.read_json(self.personal.root / "feishu.json")
                     if feishu_binding:
                         from .feishu import FeishuRelay
-                        self.personal.feishu = FeishuRelay(self.personal, feishu_binding, self.admit_native)
+                        self.personal.feishu = FeishuRelay(self.personal, feishu_binding, self.admit_native, self.ctx.plugin_id)
                         self.personal.feishu.start()
                 except (ValueError, KeyError, OSError, sqlite3.Error) as exc:
                     log.error("Feishu binding could not be loaded (%s)", type(exc).__name__)
@@ -254,10 +254,7 @@ class Bridge:
             live = authority.sessions.get(sid) if authority and sid else None
             if live is None or live.route != key or _value(live.source.platform) != "local":
                 return False
-            route = ["plugin", self.ctx.plugin_id, key]
-            if platform != "dingtalk":
-                route.append(platform)
-            identity = json.dumps([*route, message_id], separators=(",", ":"))
+            identity = pairing.native_request_id(self.ctx.plugin_id, key, platform, message_id)
             async with runner._plugin_injection_scope(live.source, self.home):
                 if legacy:
                     # Existing deferred rows must retry with their original gateway identity.

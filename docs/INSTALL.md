@@ -155,3 +155,5 @@ python3 setup_bridge.py --home "$bridge_home" status
    ```
 
 5. 在两个私聊分别用不同的短语发一轮，再从 Hermes 发第三个短语。核对每轮的本人输入、Thor 回复和出现次数。用小附件验证图片、语音、视频和 PDF，下载 PDF 比较内容。三个入口共用已有 Bot Chat 的会话历史，手机和桌面均选择同一 Thor 会话。
+
+要在飞书看到 Thor 开始处理的回执，在「权限管理 → 应用身份权限」开通「发送和删除消息表情回复」`im:message.reactions:write_only`，并按控制台提示使权限生效。1.5.2 起，Thor 开始处理时会给本人在配对私聊的原消息加 🤔，从桌面、手机或钉钉同步过去的本人消息也适用。排队时会等到轮到这条消息，回复后保留表情作为回执。[飞书表情回复接口](https://open.feishu.cn/document/server-docs/im-v1/message-reaction/create)
