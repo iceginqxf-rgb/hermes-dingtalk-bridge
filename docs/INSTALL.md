@@ -147,11 +147,15 @@ python3 setup_bridge.py --home "$bridge_home" status
 
 1. 先确认上述钉钉配对已完成，目标 Hermes 会话可以接收新消息。确认本人愿意把这段会话以后的公开发言和已启用的附件同步到两个平台的本人私聊。
 2. 在飞书开放平台创建企业自建应用，启用机器人，设置可用范围并发布。应用身份需要机器人发消息、接收发给机器人的单聊、上传和读取 IM 附件的权限。本版使用 `im:message:send_as_bot`、`im:message.p2p_msg:readonly`、`im:resource`。在「事件与回调」选择长连接，订阅 `im.message.receive_v1`。应用由机器人接收事件，网关主动连出。[飞书开放平台](https://open.feishu.cn/app)
-3. 在网关的系统账号下安装官方 `lark-cli`，为这个应用建立命名 profile。App Secret 由 CLI 从标准输入接收。打开本人与该机器人的单聊一次，再通过 `lark-cli --profile <名称> auth login --scope "<权限列表>"` 完成本人授权。本人需要读取聊天和消息、以本人身份发消息、读取及上传 IM 资源的权限，核对页面实际请求的范围。使用 `auth status --verify` 检查机器人和用户两种身份。[官方 CLI](https://github.com/larksuite/cli)
+3. 在网关的系统账号下安装官方 `lark-cli`，为这个应用建立命名 profile。App Secret 由 CLI 从标准输入接收。打开本人与该机器人的单聊，在开放平台的用户身份权限中开通下面列出的权限，再完成个人授权。飞书以本人身份发送消息需要同时授予 `im:message` 和 `im:message.send_as_user`。前者在界面上称为「读取与发送单聊、群组消息」，桥接按配对私聊 ID 和本人 ID 筛选。使用 `auth status --verify` 检查两种身份。[官方发送消息接口](https://open.feishu.cn/document/server-docs/im-v1/message/create) · [官方 CLI](https://github.com/larksuite/cli)
+
+   ```sh
+   feishu_profile=thor-bridge    # 替换为已配置的飞书 CLI profile 名称
+   lark-cli --profile "$feishu_profile" auth login --scope "im:chat:read im:message im:message.send_as_user im:message.p2p_msg:get_as_user im:resource"
+   ```
 4. 在完成上述授权的 CLI 工作区里运行以下命令，把同一 Hermes 会话与该帐号的机器人私聊配对。安装器从 API 核对双方身份及会话 ID。然后通过现有网关重载此 profile 的插件。飞书入口由此桥接消费，同一机器人只运行一个事件处理器。
 
    ```sh
-   feishu_profile=thor-bridge    # 替换为上一步使用的 profile 名称
    python3 -B setup_bridge.py --home "$bridge_home" feishu --profile "$feishu_profile"
    python3 -B setup_bridge.py --home "$bridge_home" status
    ```

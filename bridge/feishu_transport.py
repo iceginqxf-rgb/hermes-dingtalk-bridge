@@ -249,6 +249,12 @@ def enroll(home, profile, *, use_hermes_adapter=False):
     user = state["identities"]["user"]
     if state["brand"] != "feishu" or not user.get("available") or not state["identities"]["bot"]["available"]:
         raise ValueError("飞书用户和机器人授权必须均有效")
+    scopes = user.get("scope")
+    if isinstance(scopes, (str, list)):
+        granted = set(scopes.split() if isinstance(scopes, str) else scopes)
+        missing = {"im:message", "im:message.send_as_user"} - granted
+        if missing:
+            raise ValueError("飞书本人发消息缺少用户权限 " + ", ".join(sorted(missing)) + "。请在应用开通后重新完成本人授权")
     bot = transport.api("bot", "GET", "/open-apis/bot/v3/info")
     result = transport.api("user", "POST", "/open-apis/im/v1/chat_p2p/batch_query",
                            params={"chatter_id_type": "open_id"}, data={"chatter_ids": [bot["open_id"]]})

@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 from bridge import feishu
-from bridge.feishu_transport import Transport, message_parts
+from bridge.feishu_transport import Transport, enroll, message_parts
 from bridge.personal import PersonalMirror
 
 
@@ -29,6 +29,18 @@ class FeishuBridgeTests(unittest.TestCase):
 
     def relay(self):
         return feishu.FeishuRelay(self.m, self.binding, self.inject)
+
+    def test_enroll_requires_both_user_send_scopes_before_binding_a_chat(self):
+        for granted, missing in [("im:message:readonly im:message.send_as_user", "im:message"),
+                                 (["im:message"], "im:message.send_as_user")]:
+            state = {"brand": "feishu", "identities": {"user": {"available": True, "scope": granted},
+                                                       "bot": {"available": True}}}
+            with self.subTest(granted=granted), patch.object(Transport, "call", side_effect=[{"workspace": "local"}, state]), \
+                 patch.object(Transport, "api") as api:
+                with self.assertRaises(ValueError) as raised:
+                    enroll(self.home, "local")
+                self.assertIn(missing + "。", str(raised.exception))
+                api.assert_not_called()
 
     def test_native_adapter_claims_each_paired_dm_once_before_batching(self):
         self.binding["ingress"] = "hermes"

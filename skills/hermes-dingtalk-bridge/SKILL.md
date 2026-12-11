@@ -61,6 +61,8 @@ SQL
 
 原生飞书适配器已在线的 profile 可用 `feishu --profile <名称> --use-hermes-adapter` 配对。确认飞书绑定的 `ingress` 为 `hermes`，网关日志出现 `Feishu paired DM connected to Hermes adapter`。此模式复用已有连接，按消息 ID 逐条处理配对私聊，历史补查继续运行。升级原生适配器后，用同一私聊快速连发两条不同消息，核对每条只进入主会话一次。
 
+飞书能接收机器人回复、以本人发送却返回 `99991679` 时，核对该 CLI profile 的用户令牌是否同时具有 `im:message` 和 `im:message.send_as_user`。应用端开通后，需要本人在飞书重新授权，随后核实接口实际返回的消息 ID。[飞书发送消息接口](https://open.feishu.cn/document/server-docs/im-v1/message/create)
+
 绑定飞书的实例还应检查同一 profile 的 `plugin-data/dingtalk-bridge/feishu.json` 和 `setup_bridge.py --home "$bridge_home" status`。绑定记录保存授权时的 CLI 工作区、应用、本人、私聊和 Hermes 会话 ID，凭据由飞书 CLI 保管。
 
 - 飞书进站按消息 ID 查看 `feishu_in`。`admitted` 表示已提交给 Thor，`echo` 表示镜像的本人消息已关联发送回执。实时通道使用 `im.message.receive_v1` 长连接，重连和周期校验从 `feishu_meta.history_sec` 续读该私聊。
