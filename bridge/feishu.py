@@ -16,10 +16,27 @@ from .feishu_transport import ApiError, Transport, message_parts, stage_parts
 
 def stop_consumer(proc, sig=signal.SIGTERM):
     # npm distributes lark-cli with a Node launcher and a separate native consumer.
+    if proc.poll() is not None:
+        return
     try:
         os.killpg(proc.pid, sig)
     except ProcessLookupError:
         pass
+    except PermissionError:
+        # On macOS a group containing only an unreaped child can report EPERM.
+        if proc.poll() is None:
+            proc.send_signal(sig)
+
+
+def reap_consumer(proc):
+    # EOF can arrive just before the launcher exits. Give it time to finish.
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            proc.wait(timeout=4)
+            return
+        except subprocess.TimeoutExpired:
+            stop_consumer(proc, sig)
+    proc.wait()
 
 
 def enqueue(db, key, role, kind, body, parts=()):
@@ -270,13 +287,14 @@ class FeishuRelay:
                     if self.stop.is_set():
                         return
                     proc = subprocess.Popen([*self.transport.command, "event", "consume", "im.message.receive_v1",
-                                             "--as", "bot", "--timeout", "30m"], stdin=subprocess.DEVNULL,
+                                             "--as", "bot"], stdin=subprocess.PIPE,
                                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
                                             env=self.transport.env, start_new_session=True)
                     self.listener = proc
                     self.reconcile.set()
                     self.wake.set()
-                with proc.stdout as lines:
+                # An unbounded lark-cli consumer stays subscribed while stdin is open.
+                with proc.stdin, proc.stdout as lines:
                     for line in lines:
                         if self.stop.is_set():
                             break
@@ -288,14 +306,13 @@ class FeishuRelay:
                 self.mirror.log("Feishu event reconnect " + type(exc).__name__)
             finally:
                 if proc is not None:
-                    stop_consumer(proc)
                     try:
-                        proc.wait(timeout=4)
-                    except subprocess.TimeoutExpired:
-                        stop_consumer(proc, signal.SIGKILL)
-                        proc.wait()
-                with self.lock:
-                    self.listener = None
+                        reap_consumer(proc)
+                    finally:
+                        with self.lock:
+                            self.listener = None
+                    if not self.stop.is_set():
+                        self.mirror.log(f"Feishu event consumer exited (code {proc.returncode}); reconnecting")
             self.stop.wait(3)
 
     def start(self):
@@ -306,7 +323,8 @@ class FeishuRelay:
         self.stop.set()
         self.wake.set()
         with self.lock:
-            if self.listener is not None and self.listener.poll() is None:
+            if self.listener is not None:
+                self.listener.stdin.close()
                 stop_consumer(self.listener)
 
     def run(self):
@@ -326,7 +344,9 @@ class FeishuRelay:
                     if not self.last_auth or now - self.last_auth > 60:
                         self.transport.verify_account()
                         self.last_auth = now
-                    if listener is None:
+                    if listener is None or not listener.is_alive():
+                        if listener is not None:
+                            self.mirror.log("Feishu event listener stopped; restarting")
                         listener = threading.Thread(target=self.listen, name="thor-feishu-events", daemon=True)
                         listener.start()
                     # The socket delivers live messages. Scan after reconnects and periodically

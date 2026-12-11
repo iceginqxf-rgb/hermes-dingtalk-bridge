@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import tempfile
@@ -25,6 +26,43 @@ class FeishuBridgeTests(unittest.TestCase):
 
     def relay(self):
         return feishu.FeishuRelay(self.m, self.binding, self.inject)
+
+    def test_live_subscription_reconnects_after_clean_eof(self):
+        relay = self.relay()
+        event = {"sender_type": "user", "message_id": "om_after_reconnect", "create_time": "1700000000000",
+                 "chat_id": "private", "sender_id": "human", "chat_type": "p2p"}
+        first = Mock(stdin=io.StringIO(), stdout=io.StringIO(), returncode=0)
+        second = Mock(stdin=io.StringIO(), stdout=io.StringIO(json.dumps(event) + "\n"), returncode=0)
+        remember = relay.remember
+
+        def received(*args):
+            remember(*args)
+            relay.stop.set()
+
+        with patch.object(feishu.subprocess, "Popen", side_effect=[first, second]) as launch, \
+             patch.object(feishu.os, "killpg") as kill_group, \
+             patch.object(relay.stop, "wait", return_value=False), \
+             patch.object(relay, "remember", side_effect=received):
+            relay.listen()
+
+        self.assertEqual(launch.call_count, 2)
+        for call in launch.call_args_list:
+            self.assertNotIn("--timeout", call.args[0])
+            self.assertEqual(call.kwargs["stdin"], feishu.subprocess.PIPE)
+        kill_group.assert_not_called()
+        self.assertTrue(first.stdin.closed)
+        self.assertTrue(second.stdin.closed)
+        with self.m.db() as db:
+            self.assertEqual(tuple(db.execute("SELECT mid, state FROM feishu_in").fetchone()),
+                             ("om_after_reconnect", "pending"))
+
+    def test_group_can_exit_between_poll_and_signal_on_macos(self):
+        proc = Mock()
+        proc.poll.side_effect = [None, 0]
+        with patch.object(feishu.os, "killpg", side_effect=PermissionError) as kill_group:
+            feishu.stop_consumer(proc)
+        kill_group.assert_called_once_with(proc.pid, feishu.signal.SIGTERM)
+        proc.send_signal.assert_not_called()
 
     def test_start_cursor_and_projection_include_only_new_committed_sources(self):
         with self.m.db() as db:
