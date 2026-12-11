@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import threading
 import time
 import urllib.request
@@ -114,6 +115,14 @@ class Bridge:
                                            prepare_bot_file=lambda part: bot_media.prepare_file(self.token(), part),
                                            send_bot_file=self.send_robot_message, refresh_stream=self.refresh_stream)
             if self.in_gateway:
+                try:
+                    feishu_binding = pairing.read_json(self.personal.root / "feishu.json")
+                    if feishu_binding:
+                        from .feishu import FeishuRelay
+                        self.personal.feishu = FeishuRelay(self.personal, feishu_binding, self.admit_native, self.ctx.plugin_id)
+                        self.personal.feishu.start()
+                except (ValueError, KeyError, OSError, sqlite3.Error) as exc:
+                    log.error("Feishu binding could not be loaded (%s)", type(exc).__name__)
                 self.close_redirects = corrections.watch_redirects(self.personal)
                 if binding.get("sync_files"):
                     self.close_picker = file_hooks.watch_picker(self.personal)
@@ -220,7 +229,7 @@ class Bridge:
         return images.stage_incoming(self.home, message_id, sources, resolve_code,
                                      lambda mid: images.recover_from_dws(self.personal, mid))
 
-    def admit_native(self, message_id, text, *, legacy=False, attachments=None):
+    def admit_native(self, message_id, text, *, legacy=False, attachments=None, platform="dingtalk"):
         from gateway.session_authorities import authority_for_home
         from gateway.session_contract import SessionActor, SessionRef, Submission
         from gateway.platforms.event import MessageEvent, MessageType
@@ -233,13 +242,19 @@ class Bridge:
         if not loop or not loop.is_running() or not runner._plugin_injection_accepting() or not self.ctx._gateway_injection_allowed():
             return False
 
+        tag = TAG if platform == "dingtalk" else "[飞书] "
+        relay = getattr(self.personal, "feishu", None)
+        if relay is not None and not legacy and self.target()[0]:
+            relay.peer(platform, message_id, text, attachments)
+        caption = text or ("[附件]" if attachments else "")
+
         async def commit():
             sid, key = self.target()
             authority = authority_for_home(runner, self.home)
             live = authority.sessions.get(sid) if authority and sid else None
             if live is None or live.route != key or _value(live.source.platform) != "local":
                 return False
-            identity = json.dumps(["plugin", self.ctx.plugin_id, key, message_id], separators=(",", ":"))
+            identity = pairing.native_request_id(self.ctx.plugin_id, key, platform, message_id)
             async with runner._plugin_injection_scope(live.source, self.home):
                 if legacy:
                     # Existing deferred rows must retry with their original gateway identity.
@@ -250,7 +265,7 @@ class Bridge:
                 else:
                     actor = SessionActor(self.personal.binding["principal"], authority.profile_id,
                                          frozenset({"session:submit"}), "dingtalk-bridge")
-                    payload = {"text": TAG + text, "client": {"name": "dingtalk"}}
+                    payload = {"text": tag + caption, "client": {"name": platform}}
                     if attachments:
                         # An immutable DM may be retried across an upgrade or after its cover
                         # renderer becomes available. A committed turn already owns this receipt.
@@ -259,7 +274,7 @@ class Bridge:
                         if prior is not None:
                             return True
                         fields = files.prompt_fields if attachments[0].get("kind") else images.prompt_fields
-                        payload.update(await asyncio.to_thread(fields, TAG + text, attachments))
+                        payload.update(await asyncio.to_thread(fields, tag + caption, attachments))
                     request = Submission(identity, SessionRef(authority.profile_id, sid), payload, "queue")
                     await authority.submit(actor, request)
             return True
@@ -294,6 +309,13 @@ class Bridge:
             return None
         if mid == personal.binding.get("pair_message_id"):
             return {"action": "skip", "reason": "pairing-confirmed"}
+        if (getattr(raw, "message_type", None) == "file" and len(sources) == 1
+                and isinstance(sources[0], dict) and text == "[文件] " + sources[0]["name"]):
+            raw_text = getattr(raw, "text", None)
+            typed = raw_text.get("content") if isinstance(raw_text, dict) else getattr(raw_text, "content", raw_text)
+            rich = getattr(raw, "rich_text_content", None) or getattr(raw, "rich_text", None)
+            if not str(typed or "").strip() and not getattr(rich, "rich_text_list", rich):
+                sources[0]["implicit_caption"] = text
         if gateway is not None:
             self.gateway = gateway
         reason = personal.callback(mid, text, sources)

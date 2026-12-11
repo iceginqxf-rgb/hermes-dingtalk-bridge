@@ -17,7 +17,8 @@ from bridge import pairing, pdf_preview
 from bridge.pairing import SetupError
 
 PLUGIN = "dingtalk-bridge"
-FILES = ("__init__.py", "plugin.yaml", "bot_media.py", "corrections.py", "file_hooks.py", "files.py", "images.py", "pairing.py",
+FILES = ("__init__.py", "plugin.yaml", "bot_media.py", "corrections.py", "feishu.py", "feishu_reactions.py",
+         "feishu_transport.py", "file_hooks.py", "files.py", "images.py", "pairing.py",
          "pdf_preview.py", "pdf_first_page.js", "personal.py", "register.py", "speech.py")
 SOURCE = Path(__file__).resolve().parent / "bridge"
 SCHEMA = {
@@ -128,6 +129,14 @@ def status(home):
         with closing(sqlite3.connect(ledger.as_uri() + "?mode=ro", uri=True)) as con:
             print("出站状态", dict(con.execute("SELECT state,COUNT(*) FROM outgoing GROUP BY state")))
             print("等待处理的入站消息", con.execute("SELECT COUNT(*) FROM deferred WHERE delivered=0").fetchone()[0])
+            if (root / "feishu.json").is_file():
+                if con.execute("SELECT 1 FROM sqlite_master WHERE name='feishu_meta'").fetchone():
+                    print("飞书出站", dict(con.execute("SELECT state,COUNT(*) FROM feishu_out GROUP BY state")))
+                    print("飞书入站", dict(con.execute("SELECT state,COUNT(*) FROM feishu_in GROUP BY state")))
+                    if con.execute("SELECT 1 FROM sqlite_master WHERE name='feishu_thinking'").fetchone():
+                        print("飞书思考表情", dict(con.execute("SELECT state,COUNT(*) FROM feishu_thinking GROUP BY state")))
+                else:
+                    print("飞书已配对，等待该 profile 的网关载入桥接。")
 
 
 def main(argv=None):
@@ -139,6 +148,7 @@ def main(argv=None):
         commands.add_parser(name)
     commands.add_parser("images").add_argument("setting", choices=("on", "off"))
     commands.add_parser("files").add_argument("setting", choices=("on", "off"))
+    commands.add_parser("feishu").add_argument("--profile", required=True, help="已授权的飞书 lark-cli profile")
     pair = commands.add_parser("pair")
     bot = pair.add_mutually_exclusive_group(required=True)
     bot.add_argument("--bot", help="钉钉机器人的准确显示名")
@@ -180,6 +190,9 @@ def main(argv=None):
                 binding[flag] = args.setting == "on"
                 pairing.write_private(path, binding)
             print("已保存附件同步设置，重载该 profile 的桥接后对新消息生效。")
+        elif args.command == "feishu":
+            from bridge.feishu_transport import enroll
+            print("已绑定飞书私聊", enroll(home, args.profile))
         elif args.command == "finish":
             print("配对完成，新消息将开始同步。" if pairing.finish(home) else "已经完成配对。")
         else:

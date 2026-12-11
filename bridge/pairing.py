@@ -66,6 +66,13 @@ def source_db(home):
     return sqlite3.connect((home / "state.db").as_uri() + "?mode=ro", uri=True, timeout=3)
 
 
+def native_request_id(plugin_id, session_key, platform, message_id):
+    route = ["plugin", plugin_id, session_key]
+    if platform != "dingtalk":
+        route.append(platform)
+    return json.dumps([*route, message_id], separators=(",", ":"))
+
+
 def human_text(payload, *, with_images=False):
     client = (payload.get("surface_v1") or {}).get("client") or {}
     author = (payload.get("cli_turn_v1") or {}).get("turn_author") or {}

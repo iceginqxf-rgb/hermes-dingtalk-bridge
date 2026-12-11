@@ -122,6 +122,8 @@ python3 setup_bridge.py --home "$bridge_home" status
 
 在 Hermes 使用附件选择器，在钉钉使用原生聊天框。机器人可以用一行 `MEDIA:/完整路径/文件名` 回复文件，有空格时给路径加双引号。单件最多 20 MiB。网关有 FFmpeg 时，机器人能发原生语音和带预览的 H.264 MP4，其他格式可以作为文件投递。运行 `files off` 并重载可以关闭新增附件同步。
 
+**附件存在哪里？** 钉钉和飞书各自保存成功投递到本平台的附件。例如，你从钉钉发一个 PDF，网关会把原件下载到 Hermes，再上传到已配对的飞书私聊。同步完成后，即使网关离线，你仍可以在各自的平台打开尚可访问的附件。
+
 **钉钉发来的 PDF** 在 v1.4 起随文件同步自动生成首页。macOS 网关自带 PDFKit。Linux 网关用 `pdftoppm`，Debian / Ubuntu 的软件包名为 `poppler-utils`。运行 `doctor` 可查看网关使用的渲染器。已有配对且已开启文件同步的用户只需升级桥接。加密或无法渲染的 PDF 仍可点开原件。
 
 ## 7. 三个方向的验收
@@ -140,3 +142,20 @@ python3 setup_bridge.py --home "$bridge_home" status
 从 v1.1 升级到 v1.2 可复用原配对和应用授权。已开启图片同步的会话在重载后也会同步机器人新回复中的本机图片。
 
 请用户亲自发验收消息，或按用户明确授权的账号、对象和条数代发。交付时分别报告已实际观察的客户端和未测试的客户端。
+
+## 可选接入飞书私聊
+
+1. 先确认上述钉钉配对已完成，目标 Hermes 会话可以接收新消息。确认本人愿意把这段会话以后的公开发言和已启用的附件同步到两个平台的本人私聊。
+2. 在飞书开放平台创建企业自建应用，启用机器人，设置可用范围并发布。应用身份需要机器人发消息、接收发给机器人的单聊、上传和读取 IM 附件的权限。本版使用 `im:message:send_as_bot`、`im:message.p2p_msg:readonly`、`im:resource`。在「事件与回调」选择长连接，订阅 `im.message.receive_v1`。应用由机器人接收事件，网关主动连出。[飞书开放平台](https://open.feishu.cn/app)
+3. 在网关的系统账号下安装官方 `lark-cli`，为这个应用建立命名 profile。App Secret 由 CLI 从标准输入接收。打开本人与该机器人的单聊一次，再通过 `lark-cli --profile <名称> auth login --scope "<权限列表>"` 完成本人授权。本人需要读取聊天和消息、以本人身份发消息、读取及上传 IM 资源的权限，核对页面实际请求的范围。使用 `auth status --verify` 检查机器人和用户两种身份。[官方 CLI](https://github.com/larksuite/cli)
+4. 在完成上述授权的 CLI 工作区里运行以下命令，把同一 Hermes 会话与该帐号的机器人私聊配对。安装器从 API 核对双方身份及会话 ID。然后通过现有网关重载此 profile 的插件。飞书入口由此桥接消费，同一机器人只运行一个事件处理器。
+
+   ```sh
+   feishu_profile=thor-bridge    # 替换为上一步使用的 profile 名称
+   python3 -B setup_bridge.py --home "$bridge_home" feishu --profile "$feishu_profile"
+   python3 -B setup_bridge.py --home "$bridge_home" status
+   ```
+
+5. 在两个私聊分别用不同的短语发一轮，再从 Hermes 发第三个短语。核对每轮的本人输入、Thor 回复和出现次数。用小附件验证图片、语音、视频和 PDF，下载 PDF 比较内容。三个入口共用已有 Bot Chat 的会话历史，手机和桌面均选择同一 Thor 会话。
+
+要在飞书看到 Thor 开始处理的回执，在「权限管理 → 应用身份权限」开通「发送和删除消息表情回复」`im:message.reactions:write_only`，并按控制台提示使权限生效。1.5.2 起，Thor 开始处理时会给本人在配对私聊的原消息加 🤔，从桌面、手机或钉钉同步过去的本人消息也适用。排队时会等到轮到这条消息，回复后保留表情作为回执。[飞书表情回复接口](https://open.feishu.cn/document/server-docs/im-v1/message-reaction/create)

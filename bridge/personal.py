@@ -30,6 +30,7 @@ class PersonalMirror:
         self.send_bot_file = send_bot_file
         self.refresh_stream = refresh_stream
         self.speech = speech
+        self.feishu = None
         self.root = self.home / "plugin-data" / "dingtalk-bridge"
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.dbfile = self.root / "delivery.sqlite"
@@ -93,6 +94,8 @@ class PersonalMirror:
     def close(self):
         self.stop.set()
         self.wake.set()
+        if self.feishu is not None:
+            self.feishu.close()
 
     def owns(self, source, raw):
         staff = getattr(raw, "sender_staff_id", None) or getattr(source, "user_id_alt", None)
@@ -189,6 +192,11 @@ class PersonalMirror:
                         "VALUES (?,'user',?,'media-unavailable',?)", (key + "/images/0", caption, type(exc).__name__))
             self.log("personal: admitted images could not be captured")
             return False
+        self.queue_image_bytes(con, key, caption, parts)
+        return True
+
+    @staticmethod
+    def queue_image_bytes(con, key, caption, parts):
         for start in range(0, len(parts), images.DWS_IMAGE_BATCH):
             entry = con.execute("INSERT OR IGNORE INTO outgoing(local_key,kind,body) VALUES (?,'user',?)",
                                 (f"{key}/images/{start}", caption if start == 0 else ""))
@@ -196,7 +204,6 @@ class PersonalMirror:
                 con.executemany("INSERT INTO image_outbox VALUES (?,?,?,?)",
                                 [(entry.lastrowid, n, mime, data) for n, (mime, data) in
                                  enumerate(parts[start:start + images.DWS_IMAGE_BATCH])])
-        return True
 
     def _queue_bot(self, con, key, text):
         if self.binding.get("sync_files") and "media:" in text.lower():
@@ -449,6 +456,9 @@ class PersonalMirror:
             self.capture(sid, con)
         self.settle_callbacks()
         with self.db() as con:
+            if self.feishu is not None:
+                con.execute("BEGIN IMMEDIATE")
+                self.feishu.project(con)
             row = con.execute("SELECT * FROM outgoing WHERE state IN ('ready','sending','checking','awaiting-correction') "
                               "ORDER BY seq LIMIT 1").fetchone()
         if row and row["state"] != "awaiting-correction" and row["next_try"] <= time.time():
