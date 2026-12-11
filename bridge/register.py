@@ -330,6 +330,18 @@ class Bridge:
         if self.personal:
             self.personal.wake.set()
 
+    def attachment_context(self, session_id=None, **kwargs):
+        personal = self.personal
+        if personal is None or session_id != personal.binding["session_id"]:
+            return None
+        if personal.binding.get("sync_images") or personal.binding.get("sync_files"):
+            return {"context": (
+                "This Bot Chat has an attachment channel to the owner's paired private chats. "
+                "When sending or returning a requested attachment, put MEDIA: immediately followed by "
+                "its actual absolute path on a separate line in your reply. Quote the path if it has spaces. "
+                "A plain path is appropriate when the user asks only for its location."
+            )}
+
     def on_final(self, session_id=None, assistant_response=None, turn_id=None, **kwargs):
         personal = self.activate()
         if personal and session_id == personal.binding["session_id"] and session_id == self.target()[0]:
@@ -341,6 +353,7 @@ def register(ctx):
     bridge = Bridge(ctx, Path(__file__).resolve().parents[2])
     ctx.register_hook("pre_gateway_dispatch", bridge.on_dispatch)
     ctx.register_hook("on_interim_message", bridge.on_interim)
+    ctx.register_hook("pre_llm_call", bridge.attachment_context)
     ctx.register_hook("post_llm_call", bridge.on_final)
     ctx.on_unload(bridge.close)
     if not bridge.activate() and bridge.in_gateway:

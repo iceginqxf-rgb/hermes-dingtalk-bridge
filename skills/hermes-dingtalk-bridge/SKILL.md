@@ -59,6 +59,8 @@ SQL
 
 ## 本地回归与现场验收
 
+机器人把图片回成纯路径时，检查这一轮的公开回复中是否有 `MEDIA:`。配对会话的 `pre_llm_call` 钩子会告诉模型如何交付附件。用普通话术让机器人把一张测试图发回来，再核对两端返回的图片。仅询问文件位置时可以直接回复路径。
+
 原生飞书适配器已在线的 profile 可用 `feishu --profile <名称> --use-hermes-adapter` 配对。确认飞书绑定的 `ingress` 为 `hermes`，网关日志出现 `Feishu paired DM connected to Hermes adapter`。此模式复用已有连接，按消息 ID 逐条处理配对私聊，历史补查继续运行。升级原生适配器后，用同一私聊快速连发两条不同消息，核对每条只进入主会话一次。
 
 飞书能接收机器人回复、以本人发送却返回 `99991679` 时，核对该 CLI profile 的用户令牌是否同时具有 `im:message` 和 `im:message.send_as_user`。应用端开通后，需要本人在飞书重新授权，随后核实接口实际返回的消息 ID。[飞书发送消息接口](https://open.feishu.cn/document/server-docs/im-v1/message/create)

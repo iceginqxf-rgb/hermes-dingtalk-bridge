@@ -192,8 +192,14 @@ print(json.dumps(data))
         self.addCleanup(unload[0])
         self.bridge = hooks["pre_gateway_dispatch"].__self__
         self.assertEqual(self.bridge.home, self.home)
+        hint = hooks["pre_llm_call"]
+        self.assertIsNone(hint(session_id="room"))
         self.pair()
         hooks["post_llm_call"](session_id="room", assistant_response="hello", turn_id="turn")
+        self.assertIn("MEDIA:", hint(session_id="room")["context"])
+        self.assertIsNone(hint(session_id="other"))
+        with patch.dict(self.bridge.personal.binding, sync_images=False, sync_files=False):
+            self.assertIsNone(hint(session_id="room"))
         self.assertEqual(self.bridge.target(), ("room", "local:dm:room"))
         with self.bridge.personal.db() as con:
             self.assertEqual(con.execute("SELECT body FROM outgoing").fetchone()[0], "hello")
