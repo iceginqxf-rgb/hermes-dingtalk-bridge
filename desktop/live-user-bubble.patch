@@ -502,3 +502,79 @@ index 0000000000..198e591d25
 +  }
 +  return [...messages.slice(0, index), user, ...messages.slice(index)]
 +}
+diff --git a/apps/desktop/src/components/assistant-ui/directive-text.tsx b/apps/desktop/src/components/assistant-ui/directive-text.tsx
+index 02eec8ef72..dff6f9bded 100644
+--- a/apps/desktop/src/components/assistant-ui/directive-text.tsx
++++ b/apps/desktop/src/components/assistant-ui/directive-text.tsx
+@@ -297,4 +297,12 @@ function parseDirectiveText(text: string): Unstable_DirectiveSegment[] {
+  *  handed a chip reading `desktop` throws away the context you navigated for.
+  *  The chip's `truncate` cuts the overflow. */
++// These are retained private-chat uploads. Keep the full reference for opening the
++// original, while the visible and accessible attachment name matches the sent file.
++function bridgeUploadName(type: string, id: string): string | undefined {
++  return (type === 'file' || type === 'image')
++    ? /\/(?:attachments\/dingtalk-bridge\/[0-9a-f]{64}\/\d+(?:\/\.preview)?|cache\/documents\/native-inputs\/[0-9a-f]{64})\/([^/]+)$/.exec(id)?.[1]
++    : undefined
++}
++
+ export function refChipLabel(type: string, id: string): string {
+   if (type === 'terminal') {
+@@ -319,5 +327,5 @@ export function refChipLabel(type: string, id: string): string {
+   // `./` is noise the completer emits, not part of the reference. A trailing
+   // slash is kept — it's what distinguishes a folder from a file.
+-  return id.replace(/^\.\//, '') || id
++  return bridgeUploadName(type, id) ?? (id.replace(/^\.\//, '') || id)
+ }
+ 
+@@ -449,5 +457,5 @@ export const DirectiveChip: FC<{
+     'data-directive-id': id,
+     'data-slot': 'aui_directive-chip',
+-    title: id
++    title: bridgeUploadName(type, id) ?? id
+   }
+ 
+diff --git a/apps/desktop/src/lib/chat-runtime.ts b/apps/desktop/src/lib/chat-runtime.ts
+index 67f422eebe..5ab67ff0b3 100644
+--- a/apps/desktop/src/lib/chat-runtime.ts
++++ b/apps/desktop/src/lib/chat-runtime.ts
+@@ -468,4 +468,25 @@ function turnRowsMeta(
+ }
+ 
++function userDisplayParts(message: ChatMessage) {
++  const content = message.parts.filter((part): part is Extract<ChatMessagePart, { type: 'text' }> => part.type === 'text')
++  const attachmentRefs = message.attachmentRefs ?? []
++  // Restored turns already carry the native attachment row. A started external receipt
++  // has just its wire text. Lift only a bridge receipt's leading block, at render time
++  // so identities, queue reconciliation, rewind and the model input stay intact.
++  if (!attachmentRefs.length && content.length === 1 && /^@(file|image):/.test(content[0].text) &&
++      (message.submissionId?.startsWith('["plugin","dingtalk-bridge",') || message.id.startsWith('user-inflight-'))) {
++    const wire = content[0].text
++    const at = wire.indexOf('\n\n')
++    const text = wire.slice(at + 2)
++    const refs = wire.slice(0, at).split('\n')
++    if (at > 0 && /^\[(钉钉|飞书)\](?:\s|$)/u.test(text) && refs.every(ref =>
++      /^@(?:file|image):/.test(ref) && /\/(?:attachments\/dingtalk-bridge|cache\/documents\/native-inputs)\/[0-9a-f]{64}\//.test(ref)
++    )) {
++      return { content: [{ ...content[0], text }], attachmentRefs: refs }
++    }
++  }
++  return { content, attachmentRefs }
++}
++
+ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
+   const role =
+@@ -487,11 +508,12 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
+ 
+   if (role === 'user') {
++    const { content, attachmentRefs } = userDisplayParts(message)
+     return {
+       id: message.id,
+       role,
+-      content: message.parts.filter((part): part is Extract<ChatMessagePart, { type: 'text' }> => part.type === 'text'),
++      content,
+       attachments: [],
+       createdAt,
+-      metadata: { custom: { attachmentRefs: message.attachmentRefs ?? [], ...reactionMeta, ...timelineMeta } }
++      metadata: { custom: { attachmentRefs, ...reactionMeta, ...timelineMeta } }
+     } as ThreadMessage
+   }

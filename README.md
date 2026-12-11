@@ -29,7 +29,7 @@
 ## 兼容和维护
 
 - 网关侧已验证的 Hermes 源码基线为 `84447581ed38`，DWS 为 `1.0.68`。安装助手支持 macOS 和 Linux 网关。手机使用已有的 Hermes 连接。[Hermes 上游版本](https://github.com/NousResearch/hermes-agent/commit/84447581ed38b4d56e388ec1ce6783aac09ab88c)
-- 当前基线上，桥接只为「钉钉用户气泡先于机器人回复出现」维护一份 Mac 补丁。PDF 首页由网关插件生成，点同条消息里的文件即可打开原件。[插件与 Hermes 源码改动清单](desktop/README.md#哪些功能需要改-hermes)
+- 当前基线上，桥接维护一份 Mac 实时气泡补丁。钉钉、飞书输入在机器人回复前可见，正文和附件分开显示，文件入口使用文件名。PDF 首页由网关插件生成，点同条消息里的文件即可打开原件。[插件与 Hermes 源码改动清单](desktop/README.md#哪些功能需要改-hermes)
 - Hermes 升级后，可以直接告诉 bot「用钉钉桥接维护技能检查实时气泡」。技能会先验证新版的表现，再决定是否需要恢复补丁。[维护技能](skills/hermes-dingtalk-bridge/SKILL.md)
 
 仓库包含安装助手、运行时桥接源码、技术方案和操作手册。桥接源码与文档采用 [MIT 许可](LICENSE)。桌面补丁保留 [Hermes 上游许可](desktop/LICENSE.hermes)。

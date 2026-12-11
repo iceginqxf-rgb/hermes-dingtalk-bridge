@@ -9,9 +9,11 @@
 | 双向收发、本人身份、顺序与去重、公开发言、Markdown、图片、语音、视频、文件 | profile 内的桥接插件。网关、钉钉适配器、DWS 和 iOS 均沿用各自的安装 | 保留配对与投递账本。在同一会话核对发送者、附件、顺序和回复次数 |
 | 新收到的 PDF 同条显示首页、点开原件 | v1.4 的网关插件生成 JPEG，把它和 PDF 放进一个原生附件区。Mac 原版已有图片显示和原文件打开能力 | 用下面的离线回放检查一条用户消息、一张首页和一个可打开的原件 |
 | Mac 在机器人开口前先显示钉钉用户气泡 | 这版桌面仍需 `live-user-bubble.patch`。已开始的外部提交要插入原生记录，并与最终历史按提交 ID 合并。桌面 SDK 能观察事件，尚未公开这两个写入操作 | 打开会话观察一轮慢回复，再切走切回，确认用户气泡先出现且只出现一次。[桌面 SDK](https://github.com/NousResearch/hermes-agent/blob/84447581ed38b4d56e388ec1ce6783aac09ab88c/apps/docs/content/en/developer-guide/desktop-plugin-sdk.md) |
-| 旧格式消息的文档 | 配文写在引用前的旧记录沿用 Hermes 原有显示。文件入口可能显示完整路径，本地原件用系统查看器打开 | 点旧记录的文件入口核对原件。v1.4 起收到的可渲染 PDF 同条显示首页 |
+| 已收图文、音视频和文档 | 网关插件 `display.py` 按本人提交的回执还原配文和附件。Mac 实时气泡补丁把正在处理的附件放进独立的原生附件区，并给文件入口显示文件名 | 刚收到和重新打开时各查一次。配文保留用户输入的链接，图片和播放器各出现一次，PDF 仍能打开原件 |
 
-网关插件有三个需要随 Hermes 升级复测的运行时接入点。`file_hooks.py` 观察已认证的 `file.attach`，确认本人在 Hermes 选择过的文件。它也补足钉钉适配器对纯附件回调的提取。`corrections.py` 观察 `session_busy_controls.correct` 对桌面「打断」请求的接收结果。升级时还应检查会话提交和回执查询接口、数据库字段。安装器只写 profile 的插件目录。
+读取历史时，两个 Hermes 会话接口均经过 `agent.history_commentary.project_history_commentary`。桥接在上游完成可见性过滤后，按 profile、会话、本人身份和提交 ID 读取同一条原始提交。升级后用已有图文检查这两个接口，底层聊天记录和模型输入继续保留原始媒体。
+
+网关插件的其他运行时接入点也需要随 Hermes 升级复测。`file_hooks.py` 观察已认证的 `file.attach`，确认本人在 Hermes 选择过的文件。它也补足钉钉适配器对纯附件回调的提取。`corrections.py` 观察 `session_busy_controls.correct` 对桌面「打断」请求的接收结果。升级时还应检查会话提交和回执查询接口、数据库字段。安装器只写 profile 的插件目录。
 
 ## 在未打补丁的桌面上回放 PDF
 
@@ -26,7 +28,7 @@ cd "$hermes_src/apps/desktop"
 node node_modules/vitest/vitest.mjs run --project ui src/components/assistant-ui/thread/bridge-pdf-probe.test.tsx
 ```
 
-测试挂载 Hermes 聊天组件，点击同条消息的文件入口，用 SHA-256 核对系统打开的完整 PDF。它也回放配文在前的旧格式，确认旧文件仍可打开。在支持实时用户气泡的桌面上设置 `BRIDGE_PDF_LIVE_ROW=1`，还能回放正在处理时的气泡。v1.4 起为新收到的 PDF 生成首页。受密码保护或无法渲染的 PDF 保留原文件入口。
+测试挂载 Hermes 聊天组件，点击同条消息的文件入口，用 SHA-256 核对系统打开的完整 PDF。它也回放配文在前的旧格式，确认旧文件仍可打开。在支持实时用户气泡的桌面上设置 `BRIDGE_PDF_LIVE_ROW=1`，还能回放正在处理时的气泡。安装含附件分行的 Mac 补丁后，再加 `BRIDGE_MEDIA_LAYOUT=1`。测试会在两个来源和两个阶段分别挂载图片、音频、视频与文件，验证原文、附件数量和原件打开行为。v1.4 起为新收到的 PDF 生成首页。受密码保护或无法渲染的 PDF 保留原文件入口。
 
 ## 提前显示钉钉用户气泡
 

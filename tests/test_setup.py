@@ -186,7 +186,7 @@ print(json.dumps(data))
         sys.modules[name] = plugin
         spec.loader.exec_module(plugin)
         hooks, unload = {}, []
-        ctx = SimpleNamespace(register_hook=hooks.__setitem__, on_unload=unload.append)
+        ctx = SimpleNamespace(plugin_id="dingtalk-bridge", register_hook=hooks.__setitem__, on_unload=unload.append)
         with patch.dict(os.environ, {"HERMES_HOME":str(self.home / "unrelated"), "_HERMES_GATEWAY":"0"}):
             plugin.register(ctx)
         self.addCleanup(unload[0])

@@ -25,6 +25,15 @@ test -r "$patch_file"
 # Local regression tests may differ even when every production hunk is installed.
 if git -C "$hermes_src" apply --reverse --check --exclude='*.test.ts*' "$patch_file" 2>/dev/null; then
     echo "present — 源码已有气泡改动。核对运行中的桌面构建和实际显示顺序。"
+elif git -C "$hermes_src" apply --reverse --check --exclude='*.test.ts*' \
+        --exclude='*/chat-runtime.ts' --exclude='*/directive-text.tsx' "$patch_file" 2>/dev/null &&
+     git -C "$hermes_src" apply --check --include='*/chat-runtime.ts' --include='*/directive-text.tsx' "$patch_file"; then
+    if [ "$mode" = apply ]; then
+        git -C "$hermes_src" apply --include='*/chat-runtime.ts' --include='*/directive-text.tsx' "$patch_file"
+        echo "applied — 实时气泡已有，仅补入附件分行和文件名显示。"
+    else
+        echo "applicable — 实时气泡已有，可以增量更新附件显示。"
+    fi
 elif git -C "$hermes_src" apply --check "$patch_file"; then
     if [ "$mode" = apply ]; then
         git -C "$hermes_src" apply "$patch_file"

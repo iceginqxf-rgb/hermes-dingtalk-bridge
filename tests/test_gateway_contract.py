@@ -2,12 +2,13 @@
 
 import asyncio
 import io
+import json
 import shutil
 import sqlite3
 import tempfile
 import threading
 import unittest
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
@@ -16,6 +17,49 @@ from bridge.register import Bridge
 
 
 class GatewayContract(unittest.TestCase):
+    def test_bridge_history_uses_the_admitted_caption_and_one_copy_of_each_attachment(self):
+        from bridge import display, pairing
+        from agent import history_commentary
+        from agent.context_references import format_reference_value
+
+        with tempfile.TemporaryDirectory(prefix="bridge archives ") as directory:
+            home = Path(directory)
+            mirror = SimpleNamespace(home=home, binding={"session_key": "route", "session_id": "room", "principal": "owner"}, log=Mock())
+            image = str(home / "cache/documents/native-inputs" / ("a" * 64) / "tile.png")
+            ref = "@image:" + format_reference_value(image)
+            pdf = str(home / "attachments/dingtalk-bridge" / ("b" * 64) / "0/report.pdf")
+            body = "正文 https://example.org/a\n保留手写路径 /tmp/note\n[Image attached at: /tmp/example]"
+            rows, expected = [], []
+            with closing(sqlite3.connect(home / "state.db")) as db, db:
+                db.execute("CREATE TABLE session_admissions(principal_id,target_session_id,request_id,payload_json)")
+                for platform, tag, refs in (("feishu", "[飞书] ", ref), ("dingtalk", "[钉钉] ", ref),
+                                            ("feishu", "[飞书] ", "@file:" + format_reference_value(pdf))):
+                    rid = pairing.native_request_id("dingtalk-bridge", "route", platform, str(len(rows)))
+                    caption = tag + body
+                    clean = refs + "\n\n" + caption
+                    sent = caption + "\n" + refs if platform == "dingtalk" else clean
+                    payload = {"surface_v1": {"client": {"name": platform}}, "text": sent}
+                    if refs == ref:
+                        payload["attachments_v1"] = {"media": [{"path": image}]}
+                    db.execute("INSERT INTO session_admissions VALUES(?,?,?,?)", ("owner", "room", rid, json.dumps(payload)))
+                    metadata = {"submission_id": rid, "typed_ask": sent + "\n\n[Image attached at: " + image + "]"}
+                    rows.append({"role": "user", "text": metadata["typed_ask"] + "\n[screenshot]\nmodel-only note",
+                                 "display_metadata": metadata})
+                    expected.append(clean)
+            original = history_commentary.project_history_commentary
+            close_display = display.watch(mirror, "dingtalk-bridge")
+            try:
+                restored = history_commentary.project_history_commentary(rows, home=home)
+                self.assertEqual([row["text"] for row in restored], expected)
+                self.assertEqual([row["display_metadata"]["typed_ask"] for row in restored], expected)
+                self.assertTrue(all("model-only note" in row["text"] for row in rows))
+                self.assertEqual(history_commentary.project_history_commentary(rows, home=home / "other"), rows)
+                redacted = [dict(rows[0], display_content="[redacted]"), dict(rows[1], display_kind="hidden")]
+                self.assertEqual(history_commentary.project_history_commentary(redacted, home=home), redacted)
+            finally:
+                close_display()
+            self.assertIs(history_commentary.project_history_commentary, original)
+
     def test_busy_redirect_uses_the_authenticated_handler_even_when_a_tool_turns_it_into_steer(self):
         from agent.interrupt_control import InterruptControlMixin
         from gateway import session_busy_controls as controls
@@ -244,12 +288,13 @@ class GatewayContract(unittest.TestCase):
                 photo.unlink(missing_ok=True)
 
     def test_native_attachment_persists_with_the_same_visible_image_reference(self):
+        from agent.context_references import format_reference_value
         from agent.history_commentary import _owning_home
         from bridge import images
         from gateway.platforms.base import get_image_cache_dir
         from gateway.session_ingress_media import admit_attachments, restore_native_media
 
-        with tempfile.TemporaryDirectory() as tmp, _owning_home(Path(tmp)):
+        with tempfile.TemporaryDirectory(prefix="bridge files ") as tmp, _owning_home(Path(tmp)):
             home = Path(tmp)
             other = get_image_cache_dir() / "download.png"
             content = b"\x89PNG\r\n\x1a\n" + b"test-data"
@@ -259,7 +304,7 @@ class GatewayContract(unittest.TestCase):
             fields = images.prompt_fields("[钉钉] hello", attachments)
             admitted = admit_attachments(fields["attachments"])["attachments_v1"]
             retained = str(restore_native_media(admitted["media"])[0])
-            self.assertIn(retained, fields["text"])
+            self.assertEqual(fields["text"], "@image:" + format_reference_value(retained) + "\n\n[钉钉] hello")
             self.assertEqual(images.read_outgoing(home, admitted), [("image/png", content)])
             with patch.object(images, "_download_one", side_effect=AssertionError("duplicate download")):
                 self.assertEqual(images.stage_incoming(home, "native-id", ["test-code"], Mock(), Mock()), attachments)
