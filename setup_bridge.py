@@ -13,13 +13,13 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from bridge import dws_transport, pairing, pdf_preview
+from bridge import dws_transport, pairing, pdf_preview, robot_stream
 from bridge.pairing import SetupError
 
 PLUGIN = "dingtalk-bridge"
 FILES = ("__init__.py", "plugin.yaml", "bot_media.py", "corrections.py", "display.py", "feishu.py", "feishu_reactions.py",
          "dws_inbox.py", "dws_transport.py", "feishu_transport.py", "file_hooks.py", "files.py", "images.py", "pairing.py",
-         "pdf_preview.py", "pdf_first_page.js", "personal.py", "register.py", "speech.py")
+         "pdf_preview.py", "pdf_first_page.js", "personal.py", "register.py", "robot_stream.py", "speech.py")
 SOURCE = Path(__file__).resolve().parent / "bridge"
 SCHEMA = {
     "sessions": "id session_key source created_source chat_type archived",
@@ -118,9 +118,10 @@ def dingtalk_mode(home, mode):
         binding = pairing.read_json(path)
         if binding.get("binding_version") != 1:
             raise SetupError("请先配对钉钉私聊。")
-        if mode == "cli":
+        if mode in ("cli", "robot"):
             app = pairing.profile_setting(home, "DINGTALK_CLIENT_ID")
-            if not app or not pairing.profile_setting(home, "DINGTALK_CLIENT_SECRET"):
+            secret = pairing.profile_setting(home, "DINGTALK_CLIENT_SECRET")
+            if not app or not secret:
                 raise SetupError("缺少当前机器人的应用凭据。")
             cli = dws_path(binding.get("dws_bin"))
             def call(args):
@@ -136,6 +137,13 @@ def dingtalk_mode(home, mode):
                 raise SetupError("私聊历史无法完整查询，保留当前接入方式。")
             binding["dws_bin"] = cli
             binding["dws_ingress"] = {"open_id": uid, "app_id": app, "start_sec": prev.get("start_sec", start)}
+            if mode == "robot":
+                robot_stream.config(binding, (app, secret))
+                check = subprocess.run([sys.executable, "-B", robot_stream.__file__, "--check"],
+                                       capture_output=True, timeout=10)
+                if check.returncode:
+                    raise SetupError("当前 Python 缺少可用的 dingtalk-stream。请用网关的 Python 环境运行。")
+                binding["dws_ingress"]["receiver"] = "robot"
         elif mode == "native":
             binding.pop("dws_ingress", None)
         else:
@@ -148,7 +156,10 @@ def status(home):
     active = pairing.read_json(root / "personal.json")
     pending = pairing.read_json(root / "pairing.json")
     if active.get("binding_version") == 1:
-        print("钉钉接入", "DWS CLI" if active.get("dws_ingress") else "Hermes Stream")
+        settings = active.get("dws_ingress")
+        receiver = settings.get("receiver", "cli") if settings else "native"
+        print("钉钉接入", {"robot": "机器人 Stream + DWS CLI", "cli": "DWS CLI 个人订阅",
+                         "native": "Hermes Stream"}.get(receiver, "未知"))
         print("配对已完成。图片同步" + ("已开启。" if active.get("sync_images") else "已关闭。"))
         print("语音、视频和文件同步" + ("已开启。" if active.get("sync_files") else "已关闭。"))
     elif active:
@@ -172,8 +183,12 @@ def status(home):
                     FROM dws_in i LEFT JOIN deferred d ON d.message_id=i.mid
                     LEFT JOIN outgoing o ON o.remote_id=i.mid GROUP BY stage
                 """)
-                print("DWS 入站", dict(rows))
-                print("DWS 表情", dict(con.execute("SELECT reaction,COUNT(*) FROM dws_in "
+                print("钉钉入站", dict(rows))
+                print("钉钉入站来源（累计）", dict(con.execute("SELECT source,COUNT(*) FROM dws_in GROUP BY source")))
+                latest = con.execute("SELECT source FROM dws_in ORDER BY rowid DESC LIMIT 1").fetchone()
+                if latest:
+                    print("钉钉最近一条入站来源", latest[0])
+                print("钉钉表情", dict(con.execute("SELECT reaction,COUNT(*) FROM dws_in "
                                                  "WHERE reaction IS NOT NULL GROUP BY reaction")))
                 print("DWS 最近补查距今秒数", int(time.time())-con.execute("SELECT cursor FROM dws_meta").fetchone()[0])
             if feishu:
@@ -193,7 +208,7 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("doctor", "install", "finish", "status"):
         commands.add_parser(name)
-    commands.add_parser("dingtalk").add_argument("setting", choices=("cli", "native"))
+    commands.add_parser("dingtalk").add_argument("setting", choices=("robot", "cli", "native"))
     commands.add_parser("images").add_argument("setting", choices=("on", "off"))
     commands.add_parser("files").add_argument("setting", choices=("on", "off"))
     feishu = commands.add_parser("feishu")
@@ -244,7 +259,7 @@ def main(argv=None):
             print("已保存附件同步设置，重载该 profile 的桥接后对新消息生效。")
         elif args.command == "dingtalk":
             dingtalk_mode(home, args.setting)
-            print("已保存钉钉接入设置。请按维护文档切换该 profile 的原生平台并重载插件。")
+            print("已保存钉钉接入设置。请按安装说明第 6 步重载当前 profile，核实只有一个收件入口。")
         elif args.command == "feishu":
             from bridge.feishu_transport import enroll
             name = enroll(home, args.profile, use_hermes_adapter=args.use_hermes_adapter, use_cli=args.use_cli)

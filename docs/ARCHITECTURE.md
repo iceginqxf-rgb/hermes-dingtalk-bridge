@@ -32,18 +32,32 @@ flowchart LR
 
 | 路径 | 实时入口 | 补查与投递 |
 | --- | --- | --- |
-| 钉钉 CLI | DWS 本人订阅 `user_im_message_receive_o2o`，只监听配对的机器人私聊 | 本人查历史、按 ID 读详情、发本人消息。应用凭据经 `dws api` 发送机器人回复、上传附件、添加表情 |
+| 钉钉 `robot`（推荐） | 独立的 `robot_stream.py` 以机器人身份接收私聊回调 | 纯文字直接入队，DWS 按 ID 取附件、补查历史，并按身份发送消息和表情 |
+| 钉钉 `cli`（兼容） | DWS 本人订阅 `user_im_message_receive_o2o`，只监听配对的机器人私聊 | 本人查历史、按 ID 读详情、发本人消息。应用凭据经 `dws api` 发送机器人回复、上传附件、添加表情 |
 | 飞书 CLI | `lark-cli event consume im.message.receive_v1 --as bot` 由应用收消息 | 本人授权查历史和读资源，按发送者选用本人或应用身份 |
 | 钉钉原生模式 | Hermes 钉钉适配器使用机器人 Stream 回调 | DWS 发本人消息，机器人直接调用应用接口 |
 | 飞书复用模式 | 用 Hermes 已连接的飞书适配器接收同一应用的事件 | Lark CLI 继续负责补查、两种身份发信与资源处理 |
 
-专用私聊配对后，钉钉可用 `dingtalk cli`，飞书新绑定默认用 Lark CLI。已有绑定不会因升级切换入口。应用仍在服务群聊时保留现有适配器。多机器人各用自己的绑定和账本，同一应用的同一私聊只保留一个收件入口。
+专用私聊配对后，钉钉推荐 `dingtalk robot`，飞书新绑定默认用 Lark CLI。已有绑定不会因升级切换入口。应用仍在服务群聊时保留现有适配器。多机器人各用自己的绑定和账本，同一应用的同一私聊只保留一个收件入口。
 
-`bridge/dws_transport.py` 封装 CLI 命令、身份核验、附件清单和机器人 API，不依赖 Hermes。迁移到其他宿主时，可复用这部分，由宿主提供自己的消息提交和回执持久化。初次绑定仍使用 Hermes 适配器。
+### 可供其他宿主复用的收件程序
 
-`bridge/dws_inbox.py` 将实时事件视作新消息通知。桥接只保存配对私聊中由本人发出的消息 ID，随后查询原消息，复核发送者、私聊和启用时间。附件下载使用消息自身的资源清单。事件和历史共用 `dws_in.mid` 唯一键。补查保留 5 秒重叠，分页不完整时缩小查询范围，已入库的窗口才推进游标。DWS 未提供实时回声时，历史可读的消息会在补查时进入。实时事件和历史都不可读时，需要恢复授权或切回原生入口。[DWS 个人消息过滤的讨论](https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/issues/1451)
+`bridge/robot_stream.py` 使用[钉钉官方 Stream SDK](https://github.com/open-dingtalk/dingtalk-stream-sdk-python)，独立于 Hermes，不调用模型、回发接口或会话 Webhook。它只订阅机器人单聊回调所在的消息主题，按绑定筛掉群聊和非本人消息。`bridge/dws_transport.py` 封装 DWS 的账号核验、事件订阅、历史、附件清单和机器人 API。其他宿主可分别复用这两个文件，自行实现绑定、入队、去重和发信。
 
-DWS 正常连接时每 60 秒补查一次，连接未就绪或查询失败时约 15 秒后重试。机器人只为近期已核实的消息尝试一次 🤔，表情有独立队列。该表情表示桥接已经接收，模型可能还在排队。发送回执和会话提交继续沿用同一套 ID 去重规则。
+在 macOS 或 Linux 上用装有 `dingtalk-stream` 的 Python 运行 `python3 -B -u bridge/robot_stream.py`。宿主通过私有管道逐行读写 JSON，避免把凭据放进参数、命令历史或日志。
+
+1. 首行输入 `client_id`、`client_secret`、`robot_code`、`chat_id`、`sender_id`、`staff_id`、`corp_id` 和首次启用时间 `start_sec`（Unix 秒）。`sender_id` 来自机器人回调，和 DWS 本人 OpenID 分开保存。可调用 `robot_stream.config(binding, credentials)` 构造。
+2. 取到票据并建立安全 WebSocket 连接后，收件程序输出 `{"type":"ready"}`。每条通过校验的私聊输出 `{"type":"message","mid":"…","created_ms":1700000000000,"text":"…"}`。业务键是回调正文的 `msgId`。帧头的 `messageId` 只用于协议确认。
+3. 核对机器人、企业、员工、发送者、私聊和启用时间后，纯文字直接进入桥接。多媒体、富文本或回调缺少企业字段时，只传 ID 与时间，宿主用 DWS `chat message list-by-ids` 复核发送人、私聊、时间和资源清单后再提交。消息里写的路径不能代替附件。
+4. 宿主先持久化，再写入一行 `{"ack":"…"}`，值为该条 `mid`。收件程序逐条等候确认，再由 SDK 向钉钉回协议 ACK。重复 ID 可沿用已有入库记录。确认超时或不匹配时进程退出，不发送成功确认。父进程关闭输入管道也会结束收件程序。
+
+### 去重和补查
+
+`bridge/dws_inbox.py` 为每份绑定只启动一个实时入口。`robot` 文字在同一事务中登记 `dws_in`、处理镜像回执并排队。多媒体先持久化消息 ID，再由原有下载链路处理。旧版 `cli` 使用个人事件作为提示，随后查原消息。两个入口和历史补查共用 `dws_in.mid` 唯一键，`source` 分别为 `robot`、`event`、`history`。相同文字、不同 ID 仍是两条消息。
+
+连接断开后，桥接退避重启收件进程并触发补查。正常连接时约每 60 秒补查一次，连接未就绪或查询失败时约 15 秒重试。补查保留 5 秒重叠，分页不完整时缩小范围，已入库的窗口才推进游标。机器人只为近期核实的消息尝试一次 🤔。表情有独立队列，表示桥接已经接收，模型可能还在排队。
+
+`robot` 不依赖 [DWS 本人消息事件回流](https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/issues/1451)。仍需本人登录以完成启动时的身份校验、本人发信、附件读取和历史补查。飞书的机器人收件由 Lark CLI 自带的长连接处理。
 
 ## 钉钉文字怎样先于回复上屏
 

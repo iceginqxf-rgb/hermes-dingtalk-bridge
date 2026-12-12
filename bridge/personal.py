@@ -268,20 +268,25 @@ class PersonalMirror:
             return None
         with self.db() as con:
             con.execute("BEGIN IMMEDIATE")
-            if con.execute("SELECT 1 FROM outgoing WHERE remote_id=?", (message_id,)).fetchone():
-                return "personal-mirror-confirmed"
-            previous = con.execute("SELECT delivered FROM deferred WHERE message_id=?", (message_id,)).fetchone()
-            if previous:
-                return "personal-native-seen" if previous[0] else "personal-callback-queued"
-            pending = con.execute(
-                "SELECT MAX(seq) FROM outgoing WHERE kind='user' AND "
-                "(state IN ('sending','checking') OR (state='hold' AND "
-                "(trim(body)=? OR (? AND (EXISTS(SELECT 1 FROM image_outbox i WHERE i.seq=outgoing.seq) "
-                "OR EXISTS(SELECT 1 FROM file_outbox f WHERE f.seq=outgoing.seq))))))",
-                (text.strip(), bool(sources))).fetchone()[0]
-            con.execute("INSERT INTO deferred(message_id,body,through_seq,human_submit,images) VALUES (?,?,?,1,?)",
-                        (message_id, text, pending or 0, json.dumps(sources) if sources else None))
+            status = self.enqueue_callback(con, message_id, text, sources)
         self.wake.set()
+        return status
+
+    def enqueue_callback(self, con, message_id, text, sources):
+        """Caller owns one transaction for the inbox ID and the receipt gate."""
+        if con.execute("SELECT 1 FROM outgoing WHERE remote_id=?", (message_id,)).fetchone():
+            return "personal-mirror-confirmed"
+        previous = con.execute("SELECT delivered FROM deferred WHERE message_id=?", (message_id,)).fetchone()
+        if previous:
+            return "personal-native-seen" if previous[0] else "personal-callback-queued"
+        pending = con.execute(
+            "SELECT MAX(seq) FROM outgoing WHERE kind='user' AND "
+            "(state IN ('sending','checking') OR (state='hold' AND "
+            "(trim(body)=? OR (? AND (EXISTS(SELECT 1 FROM image_outbox i WHERE i.seq=outgoing.seq) "
+            "OR EXISTS(SELECT 1 FROM file_outbox f WHERE f.seq=outgoing.seq))))))",
+            (text.strip(), bool(sources))).fetchone()[0]
+        con.execute("INSERT INTO deferred(message_id,body,through_seq,human_submit,images) VALUES (?,?,?,1,?)",
+                    (message_id, text, pending or 0, json.dumps(sources) if sources else None))
         return "personal-mirror-awaiting-receipt" if pending else "personal-native-queued"
 
     def settle_callbacks(self):

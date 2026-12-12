@@ -4,7 +4,7 @@
 
 | 当前状态 | 从这里开始 |
 | --- | --- |
-| 第一次安装 | 第 1 步。先用钉钉 Stream 配对，再用 DWS 接管日常收发 |
+| 第一次安装 | 第 1 步。先用 Hermes 原生钉钉适配器配对，再切到独立的机器人收件程序 |
 | 已有桥接，要升级或改用 CLI | 第 1 步核对目标，按[维护技能](../skills/hermes-dingtalk-bridge/SKILL.md#暂停升级和回退)更新插件，再到第 6 或第 7 步。保留原配对和账本 |
 | 同一应用还在服务群聊、其他人或定时任务 | 先列出现有用途。钉钉可继续使用 Stream，飞书可复用已有连接。不要直接关闭仍被其他业务使用的平台 |
 | 只想检查运行状态 | 第 1 步和第 8 步的只读检查。无需登录新账号、发消息或重置绑定 |
@@ -79,7 +79,7 @@ dws auth login           # 本机浏览器
 dws auth login --device  # 无桌面环境
 ```
 
-本人授权需覆盖查询本人、机器人和指定单聊，按消息 ID 读取详情、历史、附件，上传并发送本人消息，查询发送回执。全 CLI 方案还需要该私聊的个人事件订阅。执行 `dws profile list` 复核企业和用户，记下完整账号名为 `account`。多账号环境保留当前默认账号。
+本人授权需覆盖查询本人、机器人和指定单聊，按消息 ID 读取详情、历史、附件，上传并发送本人消息，查询发送回执。仅旧版 `dingtalk cli` 入口需要该私聊的个人事件订阅。执行 `dws profile list` 复核企业和用户，记下完整账号名为 `account`。多账号环境保留当前默认账号。
 
 ## 4. 安装桥接和维护技能
 
@@ -134,22 +134,34 @@ python3 -B setup_bridge.py --home "$bridge_home" status
 
 可用 `images off` 和 `files off` 分别关闭。单件文件最多 20 MiB。网关有 FFmpeg 时可生成语音和带封面的兼容视频。PDF 首页在网关生成，macOS 使用 PDFKit，Linux 可安装提供 `pdftoppm` 的 `poppler-utils`。加密或无法预览的 PDF 仍可打开原件。两个平台各自保存收到的附件，Hermes 也会在相应 profile 中保留入站文件。
 
-## 6. 钉钉切换到 DWS CLI
+## 6. 钉钉机器人收件
 
-专用的本人机器人私聊推荐使用本节方案。初次配对仍需要第 2 步的 Stream。若原生平台还要服务其他会话，保留原生模式并跳到第 7 步。已有配对的用户在本机将 `account` 设为原绑定的 DWS profile。两种方式均可用本人身份镜像 Hermes 输入。[接入方式对比](ARCHITECTURE.md#钉钉-cli-与飞书-cli-的区别)
+推荐专用私聊使用 `dingtalk robot`。同一个应用同时开两个机器人 Stream 连接可能分走消息。若原生钉钉平台还要服务群聊、其他人或独立直投，先保留原生入口，跳到第 7 步。[接入方式对比](ARCHITECTURE.md#钉钉-cli-与飞书-cli-的区别)
 
-1. 确认网关系统账号可运行 `dws event consume --help` 和 `dws api --help`，检查定时任务是否还有直接投递钉钉的目标。停用平台会影响这些目标，未经授权不要改任务。
-2. 会话和队列空闲时执行以下命令。安装助手核验组织、本人、机器人私聊和历史查询。初次启用时记录起点，重复执行保留原起点。
+1. 升级时先确认该 profile 已装有 `1.7.0` 或更新的桥接，保存绑定和账本。检查网关账号的 `dws api --help`、DWS 本人登录、机器人凭据和定时任务目标。保持原任务设置。
+2. 在网关实际使用的 Python 环境里执行以下命令。`--check` 只检查依赖，不连接钉钉。缺少 `dingtalk-stream` 时先确认已完成第 2 步，并确认运行命令的 Python 与网关环境相同。
 
    ```sh
-   python3 -B setup_bridge.py --home "$bridge_home" dingtalk cli
+   python3 -B bridge/robot_stream.py --check
    python3 -B setup_bridge.py --home "$bridge_home" status
    ```
 
-3. 重载桥接。等到网关日志出现 `DWS paired consumer ready`，并核对 `status` 中的补查时间持续更新。运行 `dws event status --event user_im_message_receive_o2o --profile "$account" --format json`，确认对应私聊有一个活动消费者。同一个人配了多个机器人时允许有多条独立订阅。
-4. 确认成功后，才将这个 profile 原生钉钉平台的 `platforms.dingtalk.enabled` 设为 `false`，让网关应用设置。保持 `dingtalk-bridge` 启用，保留机器人应用凭据。复查其他平台和推送状态。
+3. 等待当前对话和投递队列空闲。**从旧版 DWS 个人订阅迁移**时，保持原生钉钉平台关闭。**从 Hermes 原生适配器迁移**时，记下原状态，将这个 profile 的 `platforms.dingtalk.enabled` 设为 `false`，让网关应用设置，确认原连接退出。保留应用凭据和桥接的会话提交权限。首次切换时暂停发消息，直到确认新连接就绪。
+4. 在同一个 Python 环境中保存收件方式。安装助手会核对本人、组织、应用、私聊和历史读取权限。首次启用记录起点，在 `cli` 和 `robot` 之间切换会保留原起点、回执和游标。
 
-**回退**。如果无法建立订阅或补查失败，先恢复原生钉钉平台原设置，确认 Stream 已连接，再执行 `python3 -B setup_bridge.py --home "$bridge_home" dingtalk native` 并重载桥接。核对当前私聊的 DWS 消费者已退出。保留最新账本和历史，不停止共享事件总线。
+   ```sh
+   python3 -B setup_bridge.py --home "$bridge_home" dingtalk robot
+   python3 -B setup_bridge.py --home "$bridge_home" status
+   ```
+
+5. 仅重载目标 profile 的桥接。可以在会话空闲时依次运行 `bridge_hermes plugins disable dingtalk-bridge` 和 `bridge_hermes plugins enable dingtalk-bridge`，检查实际热重载结果。确认此 profile 只有一个 `robot_stream.py` 进程，日志出现 `DingTalk robot Stream ready`，原来的个人订阅已经退出，`status` 的历史补查时间持续更新。不要手动再启动一个收件程序。逐个机器人迁移，每个通过第 8 步验收后再继续。
+
+**回退到原入口**
+
+- 原先使用 DWS 个人订阅时，执行 `python3 -B setup_bridge.py --home "$bridge_home" dingtalk cli` 并重载该 profile 的桥接。检查 `DWS paired consumer ready` 和该私聊的 `user_im_message_receive_o2o` 消费者。此入口依赖 DWS 能送达本人发给机器人的事件。
+- 原先使用 Hermes 原生平台时，先暂停桥接并确认 `robot_stream.py` 已退出，执行 `python3 -B setup_bridge.py --home "$bridge_home" dingtalk native`，恢复原平台设置并启用桥接。核对原生 Stream 已连接。首次切换失败时也按原入口恢复。
+
+回退时保留最新数据库、绑定和其他机器人的进程。不要清空共享事件总线。
 
 ## 7. 可选接入飞书私聊
 
@@ -182,8 +194,9 @@ python3 -B setup_bridge.py --home "$bridge_home" status
 | 检查 | 通过标准 |
 | --- | --- |
 | 每个已接入的私聊分别发一句不同的文字 | 对应用户气泡先于机器人首句出现，另一私聊由本人身份同步。等待一次补查、重开会话后仍只触发一轮 |
+| 核实钉钉机器人收件 | `robot` 模式下新消息的 `dws_in.source` 应为 `robot`。用该消息 ID 核对 `deferred.delivered=1` 和一次会话提交。若持续只看到 `history`，说明靠补查收到，需要排查实时连接 |
 | 从 Hermes 桌面或手机发一句文字 | 各私聊显示本人头像。机器人署名正确，短句用普通气泡，带格式的回复保留 Markdown |
-| 进度和表情 | 只同步配置允许的公开发言。钉钉 CLI 的 🤔 说明桥接已接收，飞书的 🤔 通常等到这条消息实际开始处理 |
+| 进度和表情 | 只同步配置允许的公开发言。钉钉桥接的 🤔 说明桥接已接收，飞书的 🤔 通常等到这条消息实际开始处理 |
 | 每个方向试一张带配文的非私人图片 | 检查图片和正文各一份，用户写的链接保留。机器人回图用独立一行 `MEDIA:/完整路径/文件名`，含空格时给路径加双引号 |
 | 已开通音频、视频或文件 | 以每个发送身份核对附件数量、可播放性和下载文件。两页 PDF 应在同一条消息里显示首页缩略图并能打开完整原件 |
 | 桌面气泡或附件排版异常 | 先用[维护技能](../skills/hermes-dingtalk-bridge/SKILL.md)核对网关已开始的提交，再检查[Mac 补丁与离线回放](../desktop/README.md)。只在确认需要时改动桌面构建 |
