@@ -114,8 +114,10 @@ def stage_incoming(home, message_id, sources, resolve_code, recover):
     message_key = hashlib.sha256(message_id.encode()).hexdigest()
     recovered = []
     try:
-        if sources == [""]:
+        if sources and all(not code for code in sources):
             recovered = recover(message_id)
+            if len(sources) > 1 and len(sources) != len(recovered):
+                raise ValueError("DingTalk image manifest differs from message")
             sources = [""] * len(recovered)
         if not 0 < len(sources) <= 10:
             raise ValueError("unexpected incoming image count")

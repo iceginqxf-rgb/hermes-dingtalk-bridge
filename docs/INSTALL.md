@@ -143,6 +143,21 @@ python3 setup_bridge.py --home "$bridge_home" status
 
 请用户亲自发验收消息，或按用户明确授权的账号、对象和条数代发。交付时分别报告已实际观察的客户端和未测试的客户端。
 
+## 可选的钉钉 CLI 接入
+
+1.6.0 起，已配对的本人机器人私聊可以把日常收发都交给 DWS。首次配对仍使用原生 Stream 来核实两端身份。使用前核对目标 profile 是否还有其他用户、群聊或依赖原生钉钉投递的定时任务。停用平台会影响这些用途，先确认迁移范围。保留应用凭据与个人授权。
+
+1. 在网关所属系统账号下检查 `dws event consume --help`、`dws api --help`。本人账号需要指定私聊的事件订阅、消息详情及历史权限。机器人应用需要单聊发送、媒体上传和表情回复权限。确认本机可读取绑定的 DWS 账号。备份当前配置、绑定、插件和 SQLite 账本。
+2. 等会话和投递队列空闲，在仓库根目录运行下列命令。安装助手验证账号和单聊，首次启用时记录起始时间。重复执行会保留原起点。
+
+   ```sh
+   python3 -B setup_bridge.py --home "$bridge_home" dingtalk cli
+   python3 -B setup_bridge.py --home "$bridge_home" status
+   ```
+
+3. 按第 4 步重载该 profile 的桥接。核对日志里的 `DWS paired consumer ready` 及 `status` 的补查时间。确认成功后，在该 profile 的平台设置中将 `platforms.dingtalk.enabled` 设为 `false`，让网关应用此配置。保留 `dingtalk-bridge` 插件和应用凭据。检查飞书及其他平台仍在线。
+4. 按第 7 步验收，等待一次历史补查，确认一条输入只触发一轮。若实时事件停止投递，补查能否恢复消息取决于 DWS 私聊历史权限。若需回退，先恢复该 profile 的原生平台设置并核实 Stream 已连接，执行 `python3 -B setup_bridge.py --home "$bridge_home" dingtalk native`，再重载该 profile 的桥接。保留最新账本。
+
 ## 可选接入飞书私聊
 
 1. 先确认上述钉钉配对已完成，目标 Hermes 会话可以接收新消息。确认本人愿意把这段会话以后的公开发言和已启用的附件同步到两个平台的本人私聊。
