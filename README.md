@@ -17,7 +17,9 @@
 | [钉钉](docs/INSTALL.md#6-钉钉机器人收件) | 启用机器人 Stream，授权 DWS 本人账号，在 Hermes 和钉钉各发一次口令 | 独立收件程序通过机器人 Stream 接收私聊。DWS CLI 负责本人消息、历史补查、附件、机器人回复和表情 |
 | [飞书](docs/INSTALL.md#7-可选接入飞书私聊) | 配置飞书自建应用、机器人事件和 Lark CLI 本人授权 | Lark CLI 用机器人身份接收事件，按本人或机器人身份发送 |
 
-两端都由机器人收件，桥接只把配对的本人私聊交给 Hermes。钉钉的 `robot` 模式无需订阅本人发送的事件，仍需保留 DWS 登录。升级不会自动改动现有入口。应用还服务群聊等业务时，请保留原生适配器。[两种 CLI 的身份与补查机制](docs/ARCHITECTURE.md#钉钉-cli-与飞书-cli-的区别)
+两个平台都用机器人身份收件。钉钉仍需 DWS 本人登录，用于身份核对、本人发信、附件和断线补查。钉钉应用还服务群聊时保留原生适配器。飞书使用专用应用，避免同一应用启动两条收件连接。[收件与补查机制](docs/ARCHITECTURE.md#钉钉-cli-与飞书-cli-的区别)
+
+**从旧版升级**时，先用新版安装助手查 `status`。1.8.0 已移除钉钉个人事件监听和飞书原生适配器接管。看到「需迁移」时，先按[升级前检查](docs/INSTALL.md#升级前检查)处理。正在用钉钉机器人 Stream 和飞书 Lark CLI 的用户无需重新配对。
 
 ## 使用效果
 
@@ -32,7 +34,7 @@
 
 ## 兼容和维护
 
-- 安装助手支持 macOS 和 Linux 网关。当前桥接版本 `1.7.0` 在 [Hermes `1ff481fcaad0`](https://github.com/NousResearch/hermes-agent/commit/1ff481fcaad098983aca57b61aa7f836be0a3b55) 上做过离线回归。已核对 DWS `1.0.72`、Lark CLI `1.0.101` 和钉钉 Stream SDK `0.24.3`。
+- 安装助手支持 macOS 和 Linux 网关。当前桥接版本 `1.8.0` 在 [Hermes `1ff481fcaad0`](https://github.com/NousResearch/hermes-agent/commit/1ff481fcaad098983aca57b61aa7f836be0a3b55) 上做过离线回归。已核对 DWS `1.0.72`、Lark CLI `1.0.101` 和钉钉 Stream SDK `0.24.3`。
 - 收发与 PDF 预览在网关插件中完成。Mac 实时气泡及附件分行共用一份可选补丁。升级后先看新版表现，有需要再按[桌面维护说明](desktop/README.md)处理。iOS 无需打补丁。
 - 遇到延迟或重复时，可以直接告诉 bot「用 hermes-dingtalk-bridge 维护技能检查这个会话的收件、补查和去重」。先查看已有回执，代发实测消息需另行授权。
 

@@ -9,7 +9,7 @@ description: 维护 Hermes Bot Chat 与钉钉、飞书私聊的同步。安装�
 
 1. 核对 Bot Chat、所属 Hermes profile、运行网关的系统账号和安装目录。同一网关可以运行多个机器人。按 profile 分别检查，每次只处理当前一对私聊。首次安装或迁移按[安装 SOP](https://github.com/iceginqxf-rgb/hermes-dingtalk-bridge/blob/main/docs/INSTALL.md)执行。
 2. 在仓库根目录将 `bridge_home` 设为该 profile 的实际目录，运行 `python3 -B setup_bridge.py --home "$bridge_home" status`。核对 `plugin-data/dingtalk-bridge/` 内的 `personal.json`、可选的 `feishu.json` 和 `delivery.sqlite`。两份绑定应指向同一会话和本人。报告仅列版本、接入方式、时间、计数和脱敏后的错误。
-3. `status` 显示保存的接入方式和回执。还要核实实际加载的插件版本、对应账号的消费者、最近补查和消息提交。专用私聊优先使用钉钉机器人 Stream 和飞书 Lark CLI 机器人收件。同一应用还在处理群聊或其他业务时保留原入口。只读检查可沿用已有回执，不用发新消息。
+3. `status` 显示保存的接入方式和回执。还要核实实际加载的插件版本、对应账号的消费者、最近补查和消息提交。专用私聊优先使用钉钉机器人 Stream 和飞书 Lark CLI 机器人收件。共用钉钉应用保留原生入口。飞书应用如还有其他原生业务，先保留现有部署并规划专用应用。只读检查可沿用已有回执，不用发新消息。
 4. 排障时按同一条消息的 ID 对照平台创建时间、实时事件或补查、会话提交、开始处理、用户气泡和回复回执。只有本人明确允许时才代发或补发，限定账号、接收方、内容和条数。
 
 ## Hermes Desktop 升级后
@@ -32,23 +32,23 @@ description: 维护 Hermes Bot Chat 与钉钉、飞书私聊的同步。安装�
 
 钉钉或飞书传来的新 PDF 由桥接生成首页并与原件同条提交，点击文件入口使用 Hermes 原生打开方式。旧记录的文件入口可能显示完整路径，点开仍是原件。已停用的附件右侧预览无需随升级恢复。曾经部署过它的旧安装可以按仓库步骤撤回。[旧构建迁移](https://github.com/iceginqxf-rgb/hermes-dingtalk-bridge/blob/main/desktop/README.md#已经安装过旧附件补丁)
 
-## 钉钉 CLI 模式检查
+## 钉钉收件检查
 
-先运行 `python3 -B setup_bridge.py --home "$bridge_home" status`。升级已有绑定会保留原方式。按 `personal.json` 的 `dws_ingress` 选择检查项，同时核对实际进程、连接日志和入站记录。`status` 的来源统计包含切换前的旧消息。
+按 `personal.json` 和实际进程核实唯一收件入口。`status` 的来源统计还包含切换前的旧消息。
 
-| 配置 | 对应入口和正常状态 |
+| 配置 | 检查方法 |
 | --- | --- |
-| `receiver=robot` | 1.7.0 起支持。当前 profile 有一个 `robot_stream.py` 子进程。对应连接出现 `DingTalk robot Stream ready`，新消息来源为 `robot`。旧的 DWS 个人订阅应退出 |
-| 有 `dws_ingress`，未设 `receiver` | 旧版 `dingtalk cli`。查看 `DWS paired consumer ready` 和 `dws event status --event user_im_message_receive_o2o --profile "$account" --format json`，按账号及机器人确认有一个对应消费者。来源为 `event` |
-| 无 `dws_ingress` | `dingtalk native`。原生钉钉适配器持有 Stream 连接，不再启动独立收件程序 |
+| `dws_ingress.receiver=robot` | 每个 profile 只有一个 `robot_stream.py`。日志有 `DingTalk robot Stream ready`，新实时消息来源为 `robot`。此时 `platforms.dingtalk.enabled=false` 正常 |
+| 无 `dws_ingress` | 首次配对或共享应用使用 `dingtalk native`。核对原生钉钉适配器的 Stream 连接，无独立收件进程 |
+| 有 `dws_ingress` 但未指定 `robot` | 先查旧部署。新版安装助手会提示迁移，按下方升级步骤处理 |
 
-前两种方式均应保留机器人凭据、本人 DWS 授权和桥接的会话提交权限。专用私聊的 `platforms.dingtalk.enabled=false` 属于正常设置。同一应用只保留一个机器人收件连接，避免运行 `dws dev connect` 分走消息或额外回复。不要停止其他订阅或整个事件总线。
+保留应用凭据、本人 DWS 授权和会话提交权限。同一应用不要额外运行 `dws dev connect`，避免分走消息或额外回复。保留其他订阅和事件总线。
 
 - **实时连接**。在网关使用的 Python 环境运行 `python3 -B bridge/robot_stream.py --check`，该命令不会连接钉钉。检查 Stream 模式是否发布、个人账号与应用是否匹配、是否存在第二个长连接。`robot` 的纯文字直接入队，富文本、附件和缺少企业字段的回调按消息 ID 查详情。排查时不要输出凭据、回调、会话 Webhook、票据或管道正文。
-- **补查**。正常联网时约每 60 秒补查一次，连接未就绪或查询失败时约 15 秒重试。若新消息均来自 `history`，检查所选入口的日志和配对范围。只有旧版 `cli` 入口依赖个人事件回流。两种方式都要检查 DWS 本人授权和私聊历史权限。
+- **补查**。正常联网时约每 60 秒补查一次，连接未就绪或查询失败时约 15 秒重试。若新消息均来自 `history`，检查所选入口的日志和配对范围。检查 DWS 本人授权和私聊历史权限。
 
 - **按 ID 验收**。查 `dws_in` 的 `source`、`state`、`reaction`。其中 `queued` 代表已交给回执队列，`deferred.delivered=1` 才代表会话提交已确认，对应 `status` 中的 `admitted`。若回执晚到，按 `outgoing.remote_id` 判断镜像回声。机器人回复和表情分别核对，表情失败时先查应用权限和投递错误。在已授权的测试里，发一条文字，等历史补查覆盖该时间，确认一次提交、一次回复和一个机器人表情。日志和报告避免输出原文、标识符及凭据。
-- **升级与回退**。保存绑定、平台设置和最新账本。按[安装 SOP 第 6 步](https://github.com/iceginqxf-rgb/hermes-dingtalk-bridge/blob/main/docs/INSTALL.md#6-钉钉机器人收件)操作。`dingtalk robot` 和 `dingtalk cli` 可以互切，保留起点和游标。进出 `native` 时先停用原收件连接。切换后重载目标 profile 的桥接，核对进程、最新消息 ID 和补查结果。逐个机器人验收，保留定时任务的原投递目标和推送。
+- **切换收件**。按[安装 SOP 第 6 步](https://github.com/iceginqxf-rgb/hermes-dingtalk-bridge/blob/main/docs/INSTALL.md#6-钉钉机器人收件)操作。先停原连接，再切换并重载目标桥接。逐个机器人验收，保留定时任务的投递目标和推送。
 
 ## 根据现象定位
 
@@ -81,18 +81,17 @@ SQL
 
 `sending` 表示个人发送已开始，`checking` 表示等待同一任务的回执。`hold` 需要核对会话或幂等窗口。`failed` 表示钉钉明确拒绝。机器人 `sent` 表示接口接受，`bot-unknown` 或 `bot-in-flight` 表示实际送达仍需核实，长文可能已部分送达。查实际会话后，按用户的决定补发缺的内容。保留账本和游标，避免重置去重依据。诊断记录只需状态、序号及时间。
 
-## 飞书 CLI 和原生入口
+## 飞书收件检查
 
-- 新绑定默认用 Lark CLI。检查 `feishu.json` 中记录的工作区、应用、本人和会话。`ingress` 省略时，按原授权工作区和命名 profile 运行 `lark-cli --profile "$feishu_profile" event status --current --json`。应有一个 `im.message.receive_v1` 消费者，`event consume` 用 `--as bot`。npm 启动器和 CLI 子进程可能同时出现，按对应应用的 `active_consumers` 与事件名计数。用户令牌负责本人消息和历史。关闭桌面飞书不会停止网关订阅。
-- `ingress=hermes` 时，网关日志应有 `Feishu paired DM connected to Hermes adapter`，由已连接的同一应用适配器接收私聊。无需再启动 Lark CLI 事件消费者。两种模式都用 Lark CLI 补查和投递。
-- 已有绑定不指定模式时沿用原入口。改用 CLI 前检查其他会话依赖，在空闲期停止同应用的原生收件，再运行 `python3 -B setup_bridge.py --home "$bridge_home" feishu --profile "$feishu_profile" --use-cli`。复用已连接的同一应用时改用 `--use-hermes-adapter`。重载桥接并核实唯一入口。若身份校验失败，恢复先前连接，核对原工作区、CLI 路径和账号。保留初次启用时间和去重记录。
+- 在绑定的工作区运行 `lark-cli --profile "$feishu_profile" event status --current --json`。核对目标应用有一个 `im.message.receive_v1` 消费者，以 `--as bot` 运行。npm 启动器和 CLI 子进程可能同时出现，按应用的 `active_consumers` 与事件名计数。关闭桌面飞书不会停止网关订阅。
+- `feishu.json` 省略 `ingress` 或值为 `cli` 时沿用 Lark CLI。若为 `hermes`，在确认该应用仅服务本私聊、原生连接已退出后按安装 SOP 迁移。核对原工作区、CLI 路径、应用和账号。迁移失败时恢复原版本及连接，保留首次启用时间和去重记录。
 
 飞书能接收机器人回复、以本人发送却返回 `99991679` 时，核对该 CLI profile 的用户令牌是否同时具有 `im:message` 和 `im:message.send_as_user`。应用端开通后，需要本人在飞书重新授权，随后核实接口实际返回的消息 ID。[飞书发送消息接口](https://open.feishu.cn/document/server-docs/im-v1/message/create)
 
 绑定飞书的实例还应检查同一 profile 的 `plugin-data/dingtalk-bridge/feishu.json` 和 `setup_bridge.py --home "$bridge_home" status`。绑定记录保存授权时的 CLI 工作区、应用、本人、私聊和 Hermes 会话 ID，凭据由飞书 CLI 保管。
 
 - 飞书进站按消息 ID 查看 `feishu_in`。`admitted` 表示已提交给当前机器人绑定的主会话，`echo` 表示镜像的本人消息已关联发送回执。实时通道使用 `im.message.receive_v1` 长连接，重连和周期校验从 `feishu_meta.history_sec` 续读该私聊。
-- 飞书进站慢、回复快时，将 `feishu_in.created_ms` 与实际入站时间对比。若延迟接近五分钟，优先检查消费者、订阅权限及重连日志。旧版曾在 30 分钟后退出监听，当前 CLI 订阅常驻，断开后重订阅。周期补查约每 300 秒一次。
+- 飞书进站慢、回复快时，将 `feishu_in.created_ms` 与实际入站时间对比。若延迟接近五分钟，优先检查消费者、订阅权限及重连日志。CLI 订阅常驻，断开后重订阅。周期补查约每 300 秒一次。
 
 - 飞书出站按 `feishu_out.local_key`、`role`、`state` 和 `remote_id` 核对。遇到 `failed` 先查拒绝码，遇到 `uncertain` 先核对实际私聊。手动删除账本或换幂等键可能导致重复。上传报权限错误时检查相应身份的 IM 资源权限。
 - 附件只在一端能打开时，先用该平台的消息 ID 核对上传回执，再到目标 Hermes profile 检查入站原件。图片在图片缓存中，语音、视频和文件在 `attachments/dingtalk-bridge/` 下。钉钉和飞书各自保存成功投递的附件，发送队列中的临时数据会在确认后释放。
@@ -117,7 +116,9 @@ SQL
 
 升级网关或桥接插件时，核对所属 profile 的启用状态、`file.attach`、会话提交接口、`session.redirect`、钉钉回调和所用 SQLite 字段。打断模式可通过网关中的 `busy redirect capture enabled` 日志确认桥接已接入。只升级桌面时，执行上面的「Hermes Desktop 升级后」步骤。[插件与宿主改动清单](https://github.com/iceginqxf-rgb/hermes-dingtalk-bridge/blob/main/desktop/README.md#哪些功能需要改-hermes)
 
-1. 先看当前绑定和待确认队列。等活跃投递完成后，用目标 profile 的 `hermes plugins disable dingtalk-bridge` 暂停。命名 profile 在 `hermes` 后加 `-p <名字>`。查看 CLI 的热重载结果，必要时按当前部署约定重载服务。
+1. 用新版仓库的 `python3 -B setup_bridge.py --home "$bridge_home" status` 核对收件配置和待确认队列。等活跃投递完成后，用目标 profile 的 `hermes plugins disable dingtalk-bridge` 暂停。命名 profile 在 `hermes` 后加 `-p <名字>`。查看 CLI 的热重载结果，必要时按当前部署约定重载服务。
 2. 升级前在 profile 私有目录备份原 `plugins/dingtalk-bridge/` 和 `plugin-data/dingtalk-bridge/`。运行中的 SQLite 账本用 SQLite 备份 API 或 `.backup`。已完全停用的实例也可以整体备份数据目录。绑定和授权材料保留在本机。
-3. 同一绑定格式升级，把旧源码目录移到 `plugins/` 之外，再从新仓库运行 `setup_bridge.py --home "$bridge_home" install`、按原 profile 启用并验收。按安装 SOP 第 4 步同步维护技能，保留本机 `references/` 和其他定制说明。回退时停用新版、恢复原源码和兼容账本。如新版已实际投递，保留最新送达证据，先核对状态再启用旧版。安装器遇到旧测试版绑定会停下，另建 profile 重新配对或有针对性地迁移身份及账本。
-4. 只想停用时，禁用桥接并将 `plugins.entries.dingtalk-bridge.allow_gateway_injection` 设置为 `false` 即可。要卸载，再从该 profile 移出桥接源码目录。专用 CLI 接入停用后，如需继续使用原生收件，恢复该 profile 原先的平台设置并核对连接。原生钉钉适配器、DWS 的其他用途和 Hermes 会话可继续使用。需要撤销本人授权时，先确认该 DWS 账号是否还服务其他应用，再由本人在相应账号内撤销。
+3. 若提示「需迁移」，先按[升级前检查](https://github.com/iceginqxf-rgb/hermes-dingtalk-bridge/blob/main/docs/INSTALL.md#升级前检查)处理。钉钉旧个人监听和飞书原生接管已移除。若绑定格式无法识别，先核对身份与账本，保留原部署。
+4. 运行 `python3 -B setup_bridge.py --home "$bridge_home" doctor`。通过后，把旧源码目录移到 `plugins/` 之外，在新版仓库执行 `python3 -B setup_bridge.py --home "$bridge_home" install`。按安装 SOP 第 4 步同步维护技能，保留本机 `references/` 和定制说明。按原 profile 启用并验收。
+5. 回退时先停新版，恢复原源码、绑定和平台设置。保留最新账本，如新版已投递，先核对回执和兼容性再启动旧版。
+6. 只想停用时，禁用桥接并将 `plugins.entries.dingtalk-bridge.allow_gateway_injection` 设置为 `false` 即可。要卸载，再从该 profile 移出桥接源码目录。专用 CLI 接入停用后，如需继续使用原生收件，恢复该 profile 原先的平台设置并核对连接。原生钉钉适配器、DWS 的其他用途和 Hermes 会话可继续使用。需要撤销本人授权时，先确认该 DWS 账号是否还服务其他应用，再由本人在相应账号内撤销。

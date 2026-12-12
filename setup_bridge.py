@@ -43,8 +43,15 @@ def check_schema(home):
                 raise SetupError(f"当前 Hermes 缺少 {table} 字段 {', '.join(sorted(missing))}。请检查兼容版本。")
 
 
+def check_receivers(home):
+    root = pairing.data_dir(home)
+    pairing.check_dingtalk(pairing.read_json(root / "personal.json"))
+    pairing.check_feishu(pairing.read_json(root / "feishu.json"))
+
+
 def install(home):
     check_schema(home)
+    check_receivers(home)
     dest = home / "plugins" / PLUGIN
     if dest.is_symlink():
         raise SetupError("目标插件是已有符号链接，请先核实它的来源。")
@@ -118,7 +125,7 @@ def dingtalk_mode(home, mode):
         binding = pairing.read_json(path)
         if binding.get("binding_version") != 1:
             raise SetupError("请先配对钉钉私聊。")
-        if mode in ("cli", "robot"):
+        if mode == "robot":
             app = pairing.profile_setting(home, "DINGTALK_CLIENT_ID")
             secret = pairing.profile_setting(home, "DINGTALK_CLIENT_SECRET")
             if not app or not secret:
@@ -127,23 +134,23 @@ def dingtalk_mode(home, mode):
             def call(args):
                 return query(cli, "--profile", binding["profile"], *args)
 
-            uid = dws_transport.owner_id(call, binding)
+            pairing.check_dingtalk(binding, migrating=True)
             prev = binding.get("dws_ingress", {})
+            uid = dws_transport.owner_id(call, binding)
             if prev and (prev.get("open_id") != uid or prev.get("app_id") != app):
                 raise SetupError("个人账号或机器人应用已更换，请核对配对。")
             start = int(time.time())
             probe = call(dws_transport.history_args(binding["bot_id"], start-30, start))
-            if not probe.get("complete") or probe.get("partial") or probe.get("failedCount"):
+            if not dws_transport.complete_history(probe):
                 raise SetupError("私聊历史无法完整查询，保留当前接入方式。")
             binding["dws_bin"] = cli
-            binding["dws_ingress"] = {"open_id": uid, "app_id": app, "start_sec": prev.get("start_sec", start)}
-            if mode == "robot":
-                robot_stream.config(binding, (app, secret))
-                check = subprocess.run([sys.executable, "-B", robot_stream.__file__, "--check"],
-                                       capture_output=True, timeout=10)
-                if check.returncode:
-                    raise SetupError("当前 Python 缺少可用的 dingtalk-stream。请用网关的 Python 环境运行。")
-                binding["dws_ingress"]["receiver"] = "robot"
+            binding["dws_ingress"] = {"receiver": "robot", "open_id": uid, "app_id": app,
+                                      "start_sec": prev.get("start_sec", start)}
+            robot_stream.config(binding, (app, secret))
+            check = subprocess.run([sys.executable, "-B", robot_stream.__file__, "--check"],
+                                   capture_output=True, timeout=10)
+            if check.returncode:
+                raise SetupError("当前 Python 缺少可用的 dingtalk-stream。请用网关的 Python 环境运行。")
         elif mode == "native":
             binding.pop("dws_ingress", None)
         else:
@@ -156,10 +163,11 @@ def status(home):
     active = pairing.read_json(root / "personal.json")
     pending = pairing.read_json(root / "pairing.json")
     if active.get("binding_version") == 1:
-        settings = active.get("dws_ingress")
-        receiver = settings.get("receiver", "cli") if settings else "native"
-        print("钉钉接入", {"robot": "机器人 Stream + DWS CLI", "cli": "DWS CLI 个人订阅",
-                         "native": "Hermes Stream"}.get(receiver, "未知"))
+        try:
+            pairing.check_dingtalk(active)
+            print("钉钉接入", "机器人 Stream + DWS CLI" if "dws_ingress" in active else "Hermes Stream")
+        except SetupError as exc:
+            print(exc)
         print("配对已完成。图片同步" + ("已开启。" if active.get("sync_images") else "已关闭。"))
         print("语音、视频和文件同步" + ("已开启。" if active.get("sync_files") else "已关闭。"))
     elif active:
@@ -170,7 +178,11 @@ def status(home):
         print("尚未配对。")
     feishu = pairing.read_json(root / "feishu.json")
     if feishu:
-        print("飞书接入", "Hermes 适配器" if feishu.get("ingress") == "hermes" else "Lark CLI")
+        try:
+            pairing.check_feishu(feishu)
+            print("飞书接入 Lark CLI")
+        except SetupError as exc:
+            print(exc)
     ledger = root / "delivery.sqlite"
     if ledger.exists():
         with closing(sqlite3.connect(ledger.as_uri() + "?mode=ro", uri=True)) as con:
@@ -208,14 +220,12 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("doctor", "install", "finish", "status"):
         commands.add_parser(name)
-    commands.add_parser("dingtalk").add_argument("setting", choices=("robot", "cli", "native"))
+    commands.add_parser("dingtalk").add_argument("setting", choices=("robot", "native"))
     commands.add_parser("images").add_argument("setting", choices=("on", "off"))
     commands.add_parser("files").add_argument("setting", choices=("on", "off"))
     feishu = commands.add_parser("feishu")
     feishu.add_argument("--profile", required=True, help="已授权的飞书 lark-cli profile")
-    mode = feishu.add_mutually_exclusive_group()
-    mode.add_argument("--use-cli", action="store_true", help="由 lark-cli 接收事件，保留配对和补查起点")
-    mode.add_argument("--use-hermes-adapter", action="store_true", help="复用此 profile 已连接的飞书适配器")
+    feishu.add_argument("--use-cli", action="store_true", help="核对本人和应用后，将旧飞书绑定迁移至 Lark CLI")
     pair = commands.add_parser("pair")
     bot = pair.add_mutually_exclusive_group(required=True)
     bot.add_argument("--bot", help="钉钉机器人的准确显示名")
@@ -230,6 +240,7 @@ def main(argv=None):
             print(install(home))
         elif args.command == "doctor":
             check_schema(home)
+            check_receivers(home)
             print("Hermes 数据库具备桥接所需字段。")
             print("DWS 可执行文件", dws_path(args.dws))
             print("PDF 首页缩略图", pdf_preview.renderer() or "未找到渲染工具，PDF 仍可作为原文件打开。")
@@ -262,7 +273,7 @@ def main(argv=None):
             print("已保存钉钉接入设置。请按安装说明第 6 步重载当前 profile，核实只有一个收件入口。")
         elif args.command == "feishu":
             from bridge.feishu_transport import enroll
-            name = enroll(home, args.profile, use_hermes_adapter=args.use_hermes_adapter, use_cli=args.use_cli)
+            name = enroll(home, args.profile, use_cli=args.use_cli)
             print("已绑定飞书私聊", name)
             print("请用 status 核实接入方式，变更后重载此 profile 的桥接。")
         elif args.command == "finish":

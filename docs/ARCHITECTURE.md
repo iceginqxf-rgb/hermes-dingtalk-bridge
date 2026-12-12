@@ -5,8 +5,8 @@ Hermes 的一个 Bot Chat 持有完整会话。桌面和 iOS 使用该会话已�
 ```mermaid
 flowchart LR
     UI["Hermes 桌面 / iOS"] <--> H["同一个 Bot Chat 与网关"]
-    D["钉钉原生私聊"] -->|DWS 个人事件或 Stream 回调| I["身份核对与入站账本"]
-    F["飞书私聊（可选）"] -->|应用长连接| I
+    D["钉钉原生私聊"] -->|机器人 Stream 回调| I["身份核对与入站账本"]
+    F["飞书私聊（可选）"] -->|Lark CLI 机器人长连接| I
     I -->|以会话所有者提交| H
     H -->|用户输入 / 公开发言 / 最终答复| Q["SQLite 出站队列"]
     Q -->|用户输入| U["DWS 本人授权"]
@@ -28,21 +28,19 @@ flowchart LR
 
 ## 钉钉 CLI 与飞书 CLI 的区别
 
-钉钉开放平台支持机器人以应用凭据建立 [Stream 长连接](https://opensource.dingtalk.com/developerpedia/docs/learn/stream/protocol/)，机器人[单聊消息](https://opensource.dingtalk.com/developerpedia/docs/learn/bot/appbot/receive/)通过 `/v1.0/im/bot/messages/get` 回调到接收端。DWS CLI 的公开事件命令有独立的身份限制。实测 v1.0.68 的 `event consume --as bot` 会拒绝应用事件，[v1.0.72 的事件入口](https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/blob/v1.0.72/internal/app/event_command.go#L1519-L1531)也有相同限制。命令行发送机器人消息和订阅机器人事件是两项独立能力。
+钉钉通过 [Stream 长连接](https://opensource.dingtalk.com/developerpedia/docs/learn/stream/protocol/)把[单聊消息](https://opensource.dingtalk.com/developerpedia/docs/learn/bot/appbot/receive/)交给机器人。专用私聊的收件程序使用钉钉 Stream SDK，对应的消息主题是 `/v1.0/im/bot/messages/get`。飞书的收件程序由 Lark CLI 提供。两个平台都保留本人授权，用于按本人身份发消息、查历史和读取附件。
 
-| 路径 | 实时入口 | 补查与投递 |
+| 入口 | 实时收件 | 补查与投递 |
 | --- | --- | --- |
-| 钉钉 `robot`（推荐） | 独立的 `robot_stream.py` 以机器人身份接收私聊回调 | 纯文字直接入队，DWS 按 ID 取附件、补查历史，并按身份发送消息和表情 |
-| 钉钉 `cli`（兼容） | DWS 本人订阅 `user_im_message_receive_o2o`，只监听配对的机器人私聊 | 本人查历史、按 ID 读详情、发本人消息。应用凭据经 `dws api` 发送机器人回复、上传附件、添加表情 |
-| 飞书 CLI | `lark-cli event consume im.message.receive_v1 --as bot` 由应用收消息 | 本人授权查历史和读资源，按发送者选用本人或应用身份 |
-| 钉钉原生模式 | Hermes 钉钉适配器使用机器人 Stream 回调 | DWS 发本人消息，机器人直接调用应用接口 |
-| 飞书复用模式 | 用 Hermes 已连接的飞书适配器接收同一应用的事件 | Lark CLI 继续负责补查、两种身份发信与资源处理 |
+| 钉钉 `robot` | `robot_stream.py` 以机器人身份接收私聊回调 | 纯文字可直接入队。DWS 查详情、补历史、取附件、发本人消息。应用凭据经 `dws api` 发送机器人回复、上传附件、添加表情 |
+| 飞书 | `lark-cli event consume im.message.receive_v1 --as bot` | Lark CLI 本人授权查询历史和资源，按发送者选用本人或应用身份投递 |
+| 钉钉 `native` | Hermes 钉钉适配器持有 Stream 连接，适用于首次配对及共用应用 | DWS 发本人消息，机器人直接调用应用接口 |
 
-专用私聊配对后，钉钉推荐 `dingtalk robot`，飞书新绑定默认用 Lark CLI。已有绑定不会因升级切换入口。应用仍在服务群聊时保留现有适配器。多机器人各用自己的绑定和账本，同一应用的同一私聊只保留一个收件入口。
+每个机器人使用独立的绑定和账本。同一个应用只保留一条收件连接。飞书应用如仍由其他适配器提供服务，先规划专用应用。[旧绑定迁移步骤](INSTALL.md#升级前检查)
 
 ### 可供其他宿主复用的收件程序
 
-`bridge/robot_stream.py` 使用[钉钉官方 Stream SDK](https://github.com/open-dingtalk/dingtalk-stream-sdk-python)，独立于 Hermes，不调用模型、回发接口或会话 Webhook。它只订阅机器人单聊回调所在的消息主题，按绑定筛掉群聊和非本人消息。`bridge/dws_transport.py` 封装 DWS 的账号核验、事件订阅、历史、附件清单和机器人 API。其他宿主可分别复用这两个文件，自行实现绑定、入队、去重和发信。
+`bridge/robot_stream.py` 使用[钉钉官方 Stream SDK](https://github.com/open-dingtalk/dingtalk-stream-sdk-python)，独立于 Hermes，不调用模型、回发接口或会话 Webhook。它只订阅机器人单聊回调所在的消息主题，按绑定筛掉群聊和非本人消息。`bridge/dws_transport.py` 封装 DWS 的账号核验、历史、附件清单和机器人 API。其他宿主可分别复用这两个文件，自行实现绑定、入队、去重和发信。
 
 在 macOS 或 Linux 上用装有 `dingtalk-stream` 的 Python 运行 `python3 -B -u bridge/robot_stream.py`。宿主通过私有管道逐行读写 JSON，避免把凭据放进参数、命令历史或日志。
 
@@ -53,15 +51,15 @@ flowchart LR
 
 ### 去重和补查
 
-`bridge/dws_inbox.py` 为每份绑定只启动一个实时入口。`robot` 文字在同一事务中登记 `dws_in`、处理镜像回执并排队。多媒体先持久化消息 ID，再由原有下载链路处理。旧版 `cli` 使用个人事件作为提示，随后查原消息。两个入口和历史补查共用 `dws_in.mid` 唯一键，`source` 分别为 `robot`、`event`、`history`。相同文字、不同 ID 仍是两条消息。
+`bridge/dws_inbox.py` 按钉钉消息 ID 去重。实时回调的 `dws_in.source` 为 `robot`，补查为 `history`。历史账本中可能还保留 `event` 记录。相同文字的两个独立 ID 仍会分别提交。
+
+通过身份校验的普通文字在同一事务中登记消息、核对镜像回执并排队。需要查详情的消息先持久化 ID，再通过 DWS 复核来源并读取附件清单。写入 `deferred` 和更新 `dws_in` 状态在同一事务提交，写入中断可以安全重试。
 
 连接断开后，桥接退避重启收件进程并触发补查。正常连接时约每 60 秒补查一次，连接未就绪或查询失败时约 15 秒重试。补查保留 5 秒重叠，分页不完整时缩小范围，已入库的窗口才推进游标。机器人只为近期核实的消息尝试一次 🤔。表情有独立队列，表示桥接已经接收，模型可能还在排队。
 
-`robot` 不依赖 [DWS 本人消息事件回流](https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/issues/1451)。仍需本人登录以完成启动时的身份校验、本人发信、附件读取和历史补查。飞书的机器人收件由 Lark CLI 自带的长连接处理。
-
 ## 钉钉文字怎样先于回复上屏
 
-1. CLI 模式由 `DwsInbox` 核实消息并写入 `deferred`。原生模式下，Hermes Labs 的 `dingtalk` 适配器收到 Stream 消息，桥接的 `pre_gateway_dispatch` 接管绑定私聊里的普通文字，以及已启用同步的图片和图文。先把回调 ID 记入 `deferred`，然后跳过原适配器的那次模型调度。
+1. 独立机器人收件模式由 `DwsInbox` 核实消息并写入 `deferred`。原生模式下，Hermes Labs 的 `dingtalk` 适配器收到 Stream 消息，桥接的 `pre_gateway_dispatch` 接管绑定私聊里的普通文字，以及已启用同步的图片和图文。先把回调 ID 记入 `deferred`，然后跳过原适配器的那次模型调度。
 2. 发送器核实消息是否由自己通过 DWS 镜像产生。真正的钉钉输入会以已绑定用户的 `SessionActor` 调用网关 `authority.submit`。消息进入目标 `SessionRef`，`intent=queue`，来源名为 `dingtalk`，正文带 `[钉钉]`。稳定的请求 ID 包含钉钉消息 ID，重启重试能识别同一提交。
 3. 网关通过正常会话事件告诉客户端此轮已经开始。对应的桌面补丁读取 `session.info` 中当前执行代次的 `started` 用户提交，先创建用户气泡。首段助手输出和最终入库的历史按输入身份接上。离开再打开同一会话时，恢复逻辑沿用提交 ID，同样内容的两条独立输入仍然是两条。
 4. 前一轮还在工作时，新输入可能先处于 `queued`。桌面在轮到它时显示实时气泡。iOS 使用它自己的客户端实现，桥接无需安装手机端代码。各端实际表现按设备验收。[桌面实现与验证](../desktop/README.md)
@@ -111,13 +109,13 @@ Hermes 的文件选择器调用已认证的 `file.attach`。桥接只在配对�
 | 机器人发送失败或进程在发送中退出 | 接口缺少与个人通道同等的幂等条件，留下 `bot-unknown` 或 `bot-in-flight`。核实钉钉实收情况后人工决定是否补发 |
 | 回合结束钩子尚未写入账本就中断 | 最终答复可能只存在于 Hermes 历史。维护者可以核对两端后补发 |
 | 两端同时发送 | 桥接按自己的出站序号处理；钉钉已经本地显示的用户气泡无法重新插排，因此瞬时显示顺序可能不同 |
-| 关闭附件同步时的音视频和文件、群消息 | 钉钉侧交给原适配器处理。绑定的 Bot Chat 此后产生的公开助手答复仍属于该会话的输出 |
+| 关闭附件同步时的音视频和文件、群消息 | 独立收件程序只处理绑定私聊和已允许同步的内容。原生模式下，其他消息由原适配器按其规则处理 |
 
 这些约束决定现场验收要同时观察身份、顺序和回执。只看一次接口成功，无法推断每台设备都已显示。[可执行维护步骤](../skills/hermes-dingtalk-bridge/SKILL.md)
 
 ## 同一 Bot Chat 接入飞书
 
-新绑定以应用身份常驻订阅，约每五分钟补查一次。重新运行 `feishu --profile <名称>` 会保留已有入口。显式指定 `--use-cli` 或 `--use-hermes-adapter` 时，先核对原用户、应用、私聊和目标 Bot Chat，沿用原启用时间和投递记录。
+Lark CLI 以应用身份常驻订阅，约每五分钟补查一次。迁移旧绑定时，`feishu --profile <名称> --use-cli` 核对工作区、用户、应用、私聊和目标 Bot Chat，沿用原启用时间和投递记录。
 
 飞书和钉钉各自绑定本人和机器人的一对一会话。飞书长连接收到事件后，桥接核对私聊与发送者，用原消息 ID 作稳定的 Hermes 提交标识。回连后它从上次游标读取这一私聊的消息，重复事件只对应同一次提交。普通原生输入先进入另一平台的个人发送队列，再由同一个 Hermes 会话接管。回复和桌面、移动端输入分别按原始角色送往两个私聊。
 

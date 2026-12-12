@@ -1,4 +1,3 @@
-import asyncio
 import io
 import json
 import os
@@ -7,10 +6,9 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import Mock, patch
 
-from bridge import feishu
+from bridge import feishu, pairing
 from bridge.feishu_transport import Transport, enroll, message_parts
 from bridge.personal import PersonalMirror
 
@@ -43,7 +41,6 @@ class FeishuBridgeTests(unittest.TestCase):
                 api.assert_not_called()
 
     def test_feishu_cli_migration_preserves_verified_owner_and_start_time(self):
-        from bridge import pairing
         from setup_bridge import main
         from contextlib import redirect_stdout
 
@@ -59,7 +56,7 @@ class FeishuBridgeTests(unittest.TestCase):
 
         def switch(*args, code=0):
             out = io.StringIO()
-            with patch("shutil.which", return_value="lark"), patch.object(pairing, "profile_setting", return_value="app"), \
+            with patch("shutil.which", return_value="lark"), \
                     patch.object(Transport, "call", side_effect=[{"workspace": "local"}, state]), \
                     patch.object(Transport, "api", side_effect=[{"open_id": "robot"}, chats]), \
                     patch("sys.stderr", out), redirect_stdout(out):
@@ -69,56 +66,39 @@ class FeishuBridgeTests(unittest.TestCase):
 
         self.assertIn("飞书接入 Lark CLI", switch())
         original = pairing.read_json(path)
-        self.assertIn("飞书接入 Hermes 适配器", switch("--use-hermes-adapter"))
-        self.assertIn("飞书接入 Hermes 适配器", switch())
+        pairing.write_private(path, dict(original, ingress="hermes"))
         before = path.read_bytes()
+        self.assertIn("需迁移", switch(code=1))
+        self.assertEqual(before, path.read_bytes())
         with patch.dict(state, appId="unrelated"):
             switch("--use-cli", code=1)
         self.assertEqual(before, path.read_bytes())
         self.assertIn("飞书接入 Lark CLI", switch("--use-cli"))
         self.assertEqual(original, pairing.read_json(path))
+        pairing.write_private(path, dict(original, ingress="unknown"))
+        self.assertIn("需迁移", switch("--use-cli", code=1))
+        self.assertEqual(pairing.read_json(path)["ingress"], "unknown")
 
-    def test_native_adapter_claims_each_paired_dm_once_before_batching(self):
-        self.binding["ingress"] = "hermes"
+    def test_old_adapter_bindings_cannot_start_a_second_connection(self):
+        for mode in ("hermes", "unknown"):
+            self.binding["ingress"] = mode
+            with self.assertRaisesRegex(pairing.SetupError, "需迁移"):
+                self.relay()
+
+    def test_cli_filters_wrong_owner_chat_and_stale_events(self):
         relay = self.relay()
-        original = AsyncMock()
-        adapter = SimpleNamespace(_app_id="app", _process_inbound_message=original)
-        wrong = SimpleNamespace(_app_id="other", _process_inbound_message=original)
-        relay.use_adapter(wrong)
-        self.assertIs(wrong._process_inbound_message, original)
-        relay.use_adapter(adapter)
-
-        def deliver(mid="om_one", uid="human", chat="private", kind="p2p", created=10001, bot=False):
-            asyncio.run(adapter._process_inbound_message(
-                message_id=mid, message=SimpleNamespace(chat_id=chat, create_time=str(created)),
-                sender_id=SimpleNamespace(open_id=uid), chat_type=kind, is_bot=bot, data=None))
-
-        deliver()
-        deliver()
-        deliver("om_two")
-        original.assert_not_awaited()
-        for override in ({"uid": "other"}, {"chat": "other"}, {"kind": "group"}, {"bot": True},
-                         {"created": 1}, {"mid": None}):
-            deliver(**override)
-        self.assertEqual(original.await_count, 6)
+        for mid, user, chat, kind, stamp in [
+                ("om_wrong", "other", "private", "p2p", 10002),
+                ("om_other", "human", "other", "p2p", 10002),
+                ("om_group", "human", "private", "group", 10002),
+                ("om_old", "human", "private", "p2p", 9999),
+                (None, "human", "private", "p2p", 10002)]:
+            relay.remember(mid, stamp, chat, user, kind)
+        for mid in ("om_one", "om_one", "om_two"):
+            relay.remember(mid, 10001, "private", "human")
         with self.m.db() as db:
             self.assertEqual([r[0] for r in db.execute("SELECT mid FROM feishu_in ORDER BY rowid")],
                              ["om_one", "om_two"])
-        relay.use_adapter(None)
-        self.assertIs(adapter._process_inbound_message, original)
-        relay.use_adapter(adapter)
-        relay.close()
-        self.assertIs(adapter._process_inbound_message, original)
-
-    def test_native_adapter_mode_keeps_history_recovery_without_starting_a_second_socket(self):
-        self.binding["ingress"] = "hermes"
-        relay = self.relay()
-        with patch.object(relay.transport, "verify_account"), patch.object(relay, "listen") as listen, \
-             patch.object(relay.reactions, "run"), patch.object(relay, "catch_up", side_effect=relay.stop.set) as recover, \
-             patch.object(relay, "send_one", return_value=True), patch.object(relay, "accept_one"):
-            relay.run()
-        recover.assert_called_once()
-        listen.assert_not_called()
 
     def test_live_subscription_reconnects_after_clean_eof(self):
         relay = self.relay()
@@ -140,6 +120,7 @@ class FeishuBridgeTests(unittest.TestCase):
 
         self.assertEqual(launch.call_count, 2)
         for call in launch.call_args_list:
+            self.assertEqual(call.args[0][-5:], ["event", "consume", "im.message.receive_v1", "--as", "bot"])
             self.assertNotIn("--timeout", call.args[0])
             self.assertEqual(call.kwargs["stdin"], feishu.subprocess.PIPE)
         kill_group.assert_not_called()

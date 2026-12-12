@@ -5,7 +5,7 @@
 | 当前状态 | 从这里开始 |
 | --- | --- |
 | 第一次安装 | 第 1 步。先用 Hermes 原生钉钉适配器配对，再切到独立的机器人收件程序 |
-| 已有桥接，要升级或改用 CLI | 第 1 步核对目标，按[维护技能](../skills/hermes-dingtalk-bridge/SKILL.md#暂停升级和回退)更新插件，再到第 6 或第 7 步。保留原配对和账本 |
+| 已有桥接，要升级或切换收件 | 从第 1 步的[升级前检查](#升级前检查)开始，保留配对和投递账本。升级完成后直接到第 8 步验收 |
 | 同一应用还在服务群聊、其他人或定时任务 | 先列出现有用途。钉钉可继续使用 Stream，飞书可复用已有连接。不要直接关闭仍被其他业务使用的平台 |
 | 只想检查运行状态 | 第 1 步和第 8 步的只读检查。无需登录新账号、发消息或重置绑定 |
 
@@ -46,6 +46,20 @@ python3 -B setup_bridge.py --home "$bridge_home" status
 
 如果状态显示已有配对，核对该 profile 的本人和会话。已配对的实例跳过 `pair` 和 `finish`。检查原生钉钉、飞书平台是否在用，记录原始启用状态和定时任务投递目标。升级或切换前先按维护技能备份。
 
+### 升级前检查
+
+在新版本仓库执行上面的 `status`，此时仍保留线上插件。**首次安装直接从第 2 步继续。** 已配对的实例按以下顺序升级。
+
+1. 记下当前收件连接、平台设置和同步范围。若飞书应用还在用 Hermes 接收群聊等其他业务，先保留现有部署并规划专用应用。不要用同一应用开启第二条连接。
+2. 按[维护技能](../skills/hermes-dingtalk-bridge/SKILL.md#暂停升级和回退)暂停目标桥接并备份。只对提示「需迁移」的入口执行下表中的操作。已显示「机器人 Stream + DWS CLI」「Hermes Stream」或「飞书接入 Lark CLI」的入口沿用原绑定。
+
+   | 旧配置 | 在网关的 Python 环境中操作 |
+   | --- | --- |
+   | 钉钉曾用 DWS 个人事件收件 | 确认旧监听已退出。专用机器人按[第 6 步](#6-钉钉机器人收件)检查依赖并执行 `python3 -B setup_bridge.py --home "$bridge_home" dingtalk robot`。原生共享应用按该节的原生回退说明操作 |
+   | 飞书 `ingress=hermes` | 按[第 7 步](#7-可选接入飞书私聊)核对原工作区和命名 profile。停用该应用的原生连接后，执行 `python3 -B setup_bridge.py --home "$bridge_home" feishu --profile "$feishu_profile" --use-cli`。这个参数只用于迁移旧绑定 |
+
+3. 再次运行 `status` 和 `python3 -B setup_bridge.py --home "$bridge_home" doctor`。确认身份、应用和会话都匹配，检查通过后再替换插件、同步维护技能并启用。按第 6、7 步核对连接，逐个机器人验收。检查失败时恢复原绑定、源码和平台设置，保留最新投递记录。不要清空数据库或重新发配对口令。
+
 ## 2. 接通钉钉机器人
 
 已能私聊的机器人可以复用。确认机器人所属的应用、允许用户范围和 Stream 连接。尚未安装适配器时，通过 Hermes Labs 安装 `dingtalk`，在向导里选择 DingTalk 并按提示扫码。[适配器说明](https://github.com/NousResearch/hermes-labs-plugins/blob/main/dingtalk/README.md)
@@ -79,7 +93,7 @@ dws auth login           # 本机浏览器
 dws auth login --device  # 无桌面环境
 ```
 
-本人授权需覆盖查询本人、机器人和指定单聊，按消息 ID 读取详情、历史、附件，上传并发送本人消息，查询发送回执。仅旧版 `dingtalk cli` 入口需要该私聊的个人事件订阅。执行 `dws profile list` 复核企业和用户，记下完整账号名为 `account`。多账号环境保留当前默认账号。
+本人授权需覆盖查询本人、机器人和指定单聊，按消息 ID 读取详情、历史、附件，上传并发送本人消息，查询发送回执。执行 `dws profile list` 复核企业和用户，记下完整账号名为 `account`。多账号环境保留当前默认账号。
 
 ## 4. 安装桥接和维护技能
 
@@ -136,32 +150,26 @@ python3 -B setup_bridge.py --home "$bridge_home" status
 
 ## 6. 钉钉机器人收件
 
-推荐专用私聊使用 `dingtalk robot`。同一个应用同时开两个机器人 Stream 连接可能分走消息。若原生钉钉平台还要服务群聊、其他人或独立直投，先保留原生入口，跳到第 7 步。[接入方式对比](ARCHITECTURE.md#钉钉-cli-与飞书-cli-的区别)
+专用私聊推荐 `dingtalk robot`。同一应用只开一条机器人 Stream 连接。原生钉钉平台还要服务群聊、其他人或独立直投时，保留原生入口，跳到第 7 步。[接入方式对比](ARCHITECTURE.md#钉钉-cli-与飞书-cli-的区别)
 
-1. 升级时先确认该 profile 已装有 `1.7.0` 或更新的桥接，保存绑定和账本。检查网关账号的 `dws api --help`、DWS 本人登录、机器人凭据和定时任务目标。保持原任务设置。
-2. 在网关实际使用的 Python 环境里执行以下命令。`--check` 只检查依赖，不连接钉钉。缺少 `dingtalk-stream` 时先确认已完成第 2 步，并确认运行命令的 Python 与网关环境相同。
+1. 核对 DWS 本人登录、`dws api --help`、机器人凭据和原有定时任务投递目标。在网关实际使用的 Python 环境运行以下命令。`--check` 只检查依赖。缺少 `dingtalk-stream` 时检查第 2 步的适配器安装和当前 Python 环境。
 
    ```sh
    python3 -B bridge/robot_stream.py --check
    python3 -B setup_bridge.py --home "$bridge_home" status
    ```
 
-3. 等待当前对话和投递队列空闲。**从旧版 DWS 个人订阅迁移**时，保持原生钉钉平台关闭。**从 Hermes 原生适配器迁移**时，记下原状态，将这个 profile 的 `platforms.dingtalk.enabled` 设为 `false`，让网关应用设置，确认原连接退出。保留应用凭据和桥接的会话提交权限。首次切换时暂停发消息，直到确认新连接就绪。
-4. 在同一个 Python 环境中保存收件方式。安装助手会核对本人、组织、应用、私聊和历史读取权限。首次启用记录起点，在 `cli` 和 `robot` 之间切换会保留原起点、回执和游标。
+2. 等会话和投递队列空闲，暂停目标桥接。记录原生平台设置，将目标 profile 的 `platforms.dingtalk.enabled` 设为 `false`，让网关应用设置并确认原连接退出。保留应用凭据、桥接的会话提交权限和其他平台配置。切换期间暂停发消息。
+3. 保存收件方式。安装助手会核对本人、组织、应用、私聊和历史读取权限。首次启用会记录起点。旧个人监听迁移时保留原起点和游标。
 
    ```sh
    python3 -B setup_bridge.py --home "$bridge_home" dingtalk robot
    python3 -B setup_bridge.py --home "$bridge_home" status
    ```
 
-5. 仅重载目标 profile 的桥接。可以在会话空闲时依次运行 `bridge_hermes plugins disable dingtalk-bridge` 和 `bridge_hermes plugins enable dingtalk-bridge`，检查实际热重载结果。确认此 profile 只有一个 `robot_stream.py` 进程，日志出现 `DingTalk robot Stream ready`，原来的个人订阅已经退出，`status` 的历史补查时间持续更新。不要手动再启动一个收件程序。逐个机器人迁移，每个通过第 8 步验收后再继续。
+4. 升级中的实例先完成[升级前检查](#升级前检查)的第 3 项。安装就绪后，用 `bridge_hermes plugins enable dingtalk-bridge` 启用目标桥接。核对这个 profile 只有一个 `robot_stream.py`，日志出现 `DingTalk robot Stream ready`，历史补查时间持续更新。第 8 步验收时确认实时消息来源为 `robot`。
 
-**回退到原入口**
-
-- 原先使用 DWS 个人订阅时，执行 `python3 -B setup_bridge.py --home "$bridge_home" dingtalk cli` 并重载该 profile 的桥接。检查 `DWS paired consumer ready` 和该私聊的 `user_im_message_receive_o2o` 消费者。此入口依赖 DWS 能送达本人发给机器人的事件。
-- 原先使用 Hermes 原生平台时，先暂停桥接并确认 `robot_stream.py` 已退出，执行 `python3 -B setup_bridge.py --home "$bridge_home" dingtalk native`，恢复原平台设置并启用桥接。核对原生 Stream 已连接。首次切换失败时也按原入口恢复。
-
-回退时保留最新数据库、绑定和其他机器人的进程。不要清空共享事件总线。
+**回退到钉钉原生收件**时，先暂停目标桥接，确认 `robot_stream.py` 已退出。执行 `python3 -B setup_bridge.py --home "$bridge_home" dingtalk native`，恢复原平台设置并确认原生 Stream 已连接，再启用桥接。保留最新账本、其他机器人的进程和定时任务。
 
 ## 7. 可选接入飞书私聊
 
@@ -176,16 +184,14 @@ python3 -B setup_bridge.py --home "$bridge_home" status
    lark-cli --profile "$feishu_profile" auth status --verify
    ```
 
-3. 核对用户和机器人两种身份可用。在授权时使用的 CLI 工作区运行以下命令。新绑定默认由 Lark CLI 以机器人身份接收消息。已有绑定不带模式参数时保留原入口。
-
-   **已有同应用的 Hermes 原生飞书连接时**，先核实用途。专用私聊迁移时，在空闲期停用该 profile 的原生飞书平台，确认旧连接退出后再执行下面的 `--use-cli`。如果群聊等仍需要原生连接，改用 `--use-hermes-adapter` 复用它。回退时先停止桥接监听，恢复原平台设置，再以原方式绑定并重载。两种方式切换时核对原身份和会话，不重置补查起点。
+3. 核对两种身份可用，确认同一应用没有其他收件连接。在授权时的 CLI 工作区执行以下命令。已有旧绑定按[升级前检查](#升级前检查)迁移。
 
    ```sh
-   python3 -B setup_bridge.py --home "$bridge_home" feishu --profile "$feishu_profile" --use-cli
+   python3 -B setup_bridge.py --home "$bridge_home" feishu --profile "$feishu_profile"
    python3 -B setup_bridge.py --home "$bridge_home" status
    ```
 
-4. 重载桥接。在 CLI 模式用 `lark-cli --profile "$feishu_profile" event status --current --json` 检查对应应用有一个消息消费者。原生复用模式由已有连接接收，避免额外开启第二个监听器。桌面飞书客户端可关闭，网关和接收端要持续在线。
+4. 重载目标桥接。在原工作区运行 `lark-cli --profile "$feishu_profile" event status --current --json`，检查该应用有一个以机器人身份运行的 `im.message.receive_v1` 消费者。网关保持在线即可，桌面飞书可以关闭。
 
 ## 8. 验收与交付
 

@@ -134,15 +134,24 @@ class RobotTest(unittest.TestCase):
             body, media = con.execute("SELECT body,images FROM deferred").fetchone()
         self.assertEqual((body, json.loads(media)[0]["kind"]), ("caption", "image"))
 
-    def test_switch_preserves_binding_and_epoch_and_missing_sdk_fails_closed(self):
+    def test_migration_preserves_epoch_and_missing_sdk_fails_closed(self):
         path = self.m.root / "personal.json"
-        pairing.write_private(path, self.binding)
+        prior = dict(self.binding["dws_ingress"])
+        prior.pop("receiver")
+        pairing.write_private(path, dict(self.binding, dws_ingress=prior))
         with patch("setup_bridge.dws_path", return_value="/no-cli"), \
                 patch("setup_bridge.pairing.profile_setting", return_value="bot"), \
                 patch("setup_bridge.dws_transport.owner_id", return_value="user-open"), \
-                patch("setup_bridge.query", return_value={"complete": True}), \
+                patch("setup_bridge.query", return_value={"complete": True, "messages": []}), \
                 patch("setup_bridge.subprocess.run") as run:
-            dingtalk_mode(self.home, "cli")
+            with self.assertRaises(SetupError):
+                dingtalk_mode(self.home, "cli")
+            for broken in (None, {}, dict(prior, receiver="unknown"), dict(prior, start_sec=0)):
+                pairing.write_private(path, dict(self.binding, dws_ingress=broken))
+                with self.assertRaises(SetupError):
+                    dingtalk_mode(self.home, "robot")
+                self.assertEqual(pairing.read_json(path)["dws_ingress"], broken)
+            pairing.write_private(path, dict(self.binding, dws_ingress=prior))
             before = path.read_bytes()
             self.assertNotIn("receiver", pairing.read_json(path)["dws_ingress"])
             run.return_value.returncode = 1
@@ -150,6 +159,10 @@ class RobotTest(unittest.TestCase):
                 dingtalk_mode(self.home, "robot")
             self.assertEqual(path.read_bytes(), before)
             run.return_value.returncode = 0
+            with patch("setup_bridge.query", return_value={"complete": True, "messages": [], "truncated": True}):
+                with self.assertRaises(SetupError):
+                    dingtalk_mode(self.home, "robot")
+            self.assertEqual(path.read_bytes(), before)
             dingtalk_mode(self.home, "robot")
             self.assertEqual(pairing.read_json(path), self.binding)
 

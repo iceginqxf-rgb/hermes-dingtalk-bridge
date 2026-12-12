@@ -204,6 +204,25 @@ print(json.dumps(data))
         with self.bridge.personal.db() as con:
             self.assertEqual(con.execute("SELECT body FROM outgoing").fetchone()[0], "hello")
 
+    def test_legacy_receivers_block_install_before_writing_files(self):
+        dest = self.home / "plugins" / setup.PLUGIN
+        dest.rename(self.home / "original")
+        self.root.mkdir(parents=True, exist_ok=True)
+        for filename, data in (("personal.json", {"binding_version": 1, "dws_ingress": {}}),
+                               ("feishu.json", {"ingress": "hermes"})):
+            with self.subTest(filename=filename):
+                path = self.root / filename
+                pairing.write_private(path, data)
+                before = path.read_bytes()
+                self.assertIn("需迁移", self.action("status"))
+                with self.assertRaisesRegex(pairing.SetupError, "需迁移"):
+                    setup.install(self.home)
+                self.assertFalse(dest.exists())
+                self.assertEqual(path.read_bytes(), before)
+                path.unlink()
+        self.action("install")
+        self.assertTrue((dest / "plugin.yaml").is_file())
+
     def test_repeat_install_preserves_files_and_binding(self):
         self.pair()
         before = (self.root / "personal.json").read_bytes()

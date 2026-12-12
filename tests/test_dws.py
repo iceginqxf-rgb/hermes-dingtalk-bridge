@@ -1,4 +1,4 @@
-"""No live account, event bus or Hermes gateway required."""
+"""Offline checks for DWS history, resource delivery and robot permissions."""
 
 import importlib
 import json
@@ -22,16 +22,16 @@ class DwsTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name)
         self.epoch = int(time.time()) - 6
-        self.b = dict(binding_version=1, start_seq=1, chat_id="chat", staff_id="staff",
+        self.b = dict(binding_version=1, start_seq=1, chat_id="chat", staff_id="staff", sender_id="sender",
                       bot_id="peer", robot_code="app", profile="bound", corp_id="org",
                       dws_bin="/fixture/dws", sync_files=True, sync_images=True,
-                      dws_ingress={"open_id": "me", "start_sec": self.epoch, "app_id": "app"})
+                      dws_ingress={"receiver": "robot", "open_id": "me", "start_sec": self.epoch, "app_id": "app"})
         self.m = PersonalMirror(self.home, self.b, Mock(), Mock(), Mock(return_value=True), Mock())
         self.robot = Mock()
         self.inbox = DwsInbox(self.m, self.robot)
         self.msg = dict(openConversationId="chat", senderOpenDingTalkId="me", openMessageId="m",
                         createTime=self.epoch + 1, text="original", messageType="text")
-        self.hint = dict(message_id="m", conversation_id="chat", sender_open_dingtalk_id="me", content="other")
+        self.hint = dict(mid="m", created_ms=(self.epoch + 1) * 1000)
         self.page = dict(complete=True, messages=[dict(messageId="m", conversationId="chat", senderId="me")])
         self.m.dws = Mock(side_effect=self.lookup)
 
@@ -40,28 +40,31 @@ class DwsTest(unittest.TestCase):
             return self.page
         return {"result": {"messages": [self.msg]}}
 
-    def test_subscription_has_no_other_dm_or_global_side_effect(self):
-        args = wire.subscribe("dws", self.b)
-        self.assertEqual(args[:6], ["dws", "--profile", "bound", "event", "consume", wire.EVENT])
-        self.assertIn("--flatten", args)
-        self.assertEqual(args[args.index("--open-dingtalk-id")+1], "peer")
+    def test_retired_personal_subscription_requires_explicit_migration(self):
+        for value in (None, "cli", "unexpected"):
+            settings = dict(self.b["dws_ingress"])
+            if value is None:
+                settings.pop("receiver")
+            else:
+                settings["receiver"] = value
+            with patch.dict(self.b, dws_ingress=settings):
+                with self.assertRaisesRegex(pairing.SetupError, "dingtalk robot"):
+                    DwsInbox(self.m, self.robot)
 
-    def test_cli_receivers_do_not_require_hermes_platform_adapters(self):
-        # A CLI-only gateway can accept attachments without a native IM adapter.
+    def test_dedicated_receivers_do_not_require_hermes_platform_adapters(self):
+        # A gateway using dedicated robot receivers can accept attachments without a native IM adapter.
         service = Bridge(object(), self.home)
         service.in_gateway = True
         service.personal = self.m
         service.robot = self.robot
         service.personal.binding["sync_files"] = True
-        service.personal.feishu = Mock(native_ingress=False)
         service.gateway = Mock()
         service.refresh_stream()
         service.gateway._adapters_for_profile.assert_not_called()
-        service.personal.feishu.use_adapter.assert_not_called()
 
     def test_hint_then_history_and_restart_are_one_turn(self):
-        self.assertTrue(self.inbox.event(self.hint))
-        self.assertFalse(self.inbox.event(self.hint))
+        self.assertTrue(self.inbox.robot_event(self.hint))
+        self.assertFalse(self.inbox.robot_event(self.hint))
         self.assertTrue(self.inbox.step())
         self.m.settle_callbacks()
         other = DwsInbox(self.m, self.robot)
@@ -78,28 +81,30 @@ class DwsTest(unittest.TestCase):
             self.assertEqual(con.execute("SELECT cursor FROM dws_meta").fetchone()[0], self.epoch)
         self.page["hasMore"] = False
         self.inbox.catch_up()
-        self.assertFalse(self.inbox.event(self.hint))
+        self.assertFalse(self.inbox.robot_event(self.hint))
         self.inbox.step()
         self.m.settle_callbacks()
         self.m.inject.assert_called_once()
 
     def test_wrong_dm_bot_and_old_authoritative_rows_cannot_inject(self):
-        self.assertFalse(self.inbox.event(dict(self.hint, conversation_id="elsewhere")))
-        self.assertFalse(self.inbox.event(dict(self.hint, sender_open_dingtalk_id="peer")))
+        self.page["messages"] = [dict(self.page["messages"][0], **override) for override in (
+            {"conversationId": "elsewhere"}, {"senderId": "peer"}, {"messageId": "-invalid"})]
+        self.inbox.catch_up()
+        self.assertFalse(self.inbox.step())
         for i, override in enumerate([{"openConversationId": "other"}, {"senderOpenDingTalkId": "peer"},
                                       {"createTime": self.epoch-1}]):
             mid = f"id{i}"
             with patch.dict(self.msg, dict(override, openMessageId=mid)):
-                self.inbox.event(dict(self.hint, message_id=mid))
+                self.inbox.robot_event(dict(self.hint, mid=mid))
                 self.inbox.step()
         self.m.settle_callbacks()
         self.m.inject.assert_not_called()
         self.assertFalse(self.inbox.react.is_set())
 
-    def test_receipt_before_or_after_a_dws_hint_never_echoes(self):
+    def test_receipt_before_or_after_a_robot_hint_never_echoes(self):
         with self.m.db() as con:
             con.execute("INSERT INTO outgoing(local_key,kind,body,state) VALUES('a','user','original','sending')")
-        self.inbox.event(self.hint)
+        self.inbox.robot_event(self.hint)
         self.inbox.step()
         self.m.settle_callbacks()
         self.m.inject.assert_not_called()
@@ -107,18 +112,18 @@ class DwsTest(unittest.TestCase):
             con.execute("UPDATE outgoing SET remote_id='m',state='sent'")
             con.execute("INSERT INTO outgoing(local_key,kind,body,state,remote_id) VALUES('b','user','','sent','n')")
         self.msg["openMessageId"] = "n"
-        self.inbox.event(dict(self.hint, message_id="n"))
+        self.inbox.robot_event(dict(self.hint, mid="n"))
         self.inbox.step()
         self.m.settle_callbacks()
         self.m.inject.assert_not_called()
         self.msg["openMessageId"] = "different"
-        self.inbox.event(dict(self.hint, message_id="different"))
+        self.inbox.robot_event(dict(self.hint, mid="different"))
         self.inbox.step()
         self.m.settle_callbacks()
         self.m.inject.assert_called_once_with("different", "original")
 
     def test_reaction_failure_or_lookup_retry_never_replays(self):
-        self.inbox.event(self.hint)
+        self.inbox.robot_event(self.hint)
         with patch.object(self.m, "dws", return_value={}):
             self.inbox.step()
         with self.m.db() as con:
@@ -147,11 +152,23 @@ class DwsTest(unittest.TestCase):
         self.assertEqual(len(sources), 1)
         self.msg.update(messageType="file", resourceRefs=[dict(resourceIdType="fileId", resourceId="real",
                                                                contentType="file", name="../ok.pdf")])
-        self.inbox.event(self.hint)
+        self.inbox.robot_event(self.hint)
         self.inbox.step()
         with self.m.db() as con:
             body, raw = con.execute("SELECT body,images FROM deferred").fetchone()
         self.assertEqual((body, json.loads(raw)[0]["name"]), ("", "ok.pdf"))
+
+    def test_recovery_commits_callback_and_receipt_together(self):
+        self.inbox.catch_up()
+        with patch.object(self.inbox, "_finish", side_effect=RuntimeError):
+            with self.assertRaises(RuntimeError):
+                self.inbox.step()
+        with self.m.db() as con:
+            self.assertEqual(con.execute("SELECT state FROM dws_in").fetchone()[0], "pending")
+            self.assertIsNone(con.execute("SELECT message_id FROM deferred").fetchone())
+        self.assertTrue(self.inbox.step())
+        self.m.settle_callbacks()
+        self.m.inject.assert_called_once_with("m", "original")
 
     def test_robot_uses_scoped_env_and_stdin_and_no_direct_app_http(self):
         service = Bridge(Mock(), self.home)
@@ -177,10 +194,11 @@ class DwsTest(unittest.TestCase):
         info = dict(result={"conversationInfo": {"singleChat": True, "openConversationId": "chat"}})
         with patch("setup_bridge.dws_path", return_value=self.b["dws_bin"]), \
                 patch("setup_bridge.pairing.profile_setting", return_value="app"), \
+                patch("setup_bridge.subprocess.run", return_value=Mock(returncode=0)), \
                 patch("setup_bridge.query", side_effect=[{"result":[owner]}, info, self.page, {"result":[]}]):
-            dingtalk_mode(self.home, "cli")
+            dingtalk_mode(self.home, "robot")
             with self.assertRaises(ValueError):
-                dingtalk_mode(self.home, "cli")
+                dingtalk_mode(self.home, "robot")
         self.assertEqual(pairing.read_json(path), self.b)
         dingtalk_mode(self.home, "native")
         self.assertNotIn("dws_ingress", pairing.read_json(path))

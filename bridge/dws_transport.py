@@ -1,4 +1,4 @@
-"""DingTalk user events and robot requests. No Hermes runtime imports here."""
+"""DWS identity, DM reconciliation, media and robot requests. No Hermes imports."""
 
 import json
 import os
@@ -8,7 +8,6 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-EVENT = "user_im_message_receive_o2o"
 SEND = "/v1.0/robot/oToMessages/batchSend"
 UPLOAD = "https://oapi.dingtalk.com/media/upload"
 REACTION = "/v1.0/robot/emotion/reply"
@@ -36,16 +35,16 @@ def owner_id(call, binding):
     return matches[0]
 
 
-def subscribe(cli, binding):
-    return [cli, "--profile", binding["profile"], "event", "consume", EVENT,
-            "--open-dingtalk-id", binding["bot_id"], "--flatten", "--format", "ndjson"]
-
-
 def history_args(peer, start, end):
     def stamp(epoch):
         return datetime.fromtimestamp(epoch, timezone.utc).isoformat(timespec="seconds")
     return ["chat", "+chat-messages", "--open-dingtalk-id", peer, "--start", stamp(start),
             "--end", stamp(end), "--order", "asc", "--page-all", "--limit", "50", "--page-limit", "8"]
+
+
+def complete_history(page):
+    return (page.get("complete") is True and isinstance(page.get("messages"), list)
+            and not any(page.get(k) for k in ("partial", "hasMore", "failedCount", "truncated")))
 
 
 def created_sec(value):

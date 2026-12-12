@@ -50,6 +50,27 @@ def read_json(path):
     return {}
 
 
+def check_dingtalk(binding, *, migrating=False):
+    if "dws_ingress" not in binding:
+        return  # Native Stream during pairing or for shared applications.
+    settings = binding["dws_ingress"]
+    if not isinstance(settings, dict):
+        raise SetupError("无法识别钉钉收件配置，请核对原绑定。")
+    receiver = settings.get("receiver", "cli")
+    if receiver != "robot" and not (migrating and receiver == "cli"):
+        raise SetupError("钉钉收件配置需迁移。请先按安装说明第 6 步执行 dingtalk robot 或恢复原生收件。")
+    start = settings.get("start_sec")
+    if (type(start) is not int or start <= 0 or not settings.get("app_id")
+            or not settings.get("open_id") or settings["open_id"] == binding.get("bot_id")):
+        raise SetupError("钉钉收件配置不完整，请核对原账号、应用和起始时间。")
+
+
+def check_feishu(binding, *, migrating=False):
+    ingress = binding.get("ingress", "cli")
+    if ingress != "cli" and not (migrating and ingress == "hermes"):
+        raise SetupError("飞书收件配置需迁移。请先检查原连接，再按安装说明第 7 步执行 feishu --profile <名称> --use-cli。")
+
+
 def write_private(path, value):
     fd, tmp = tempfile.mkstemp(dir=path.parent)
     try:

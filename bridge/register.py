@@ -111,6 +111,7 @@ class Bridge:
             binding = pairing.read_json(pairing.data_dir(self.home) / "personal.json")
             if binding.get("binding_version") != 1:
                 return None
+            pairing.check_dingtalk(binding)
             if "dws_ingress" in binding:
                 from .dws_inbox import DwsInbox
                 from .dws_transport import Robot
@@ -122,11 +123,13 @@ class Bridge:
                     return cid, pairing.profile_setting(self.home, "DINGTALK_CLIENT_SECRET")
 
                 self.robot = Robot(binding["dws_bin"], credentials)
+            watch_files = self.robot is None and binding.get("sync_files")
             self.personal = PersonalMirror(self.home, binding, self.target, self.send_bot, self.admit_native,
                                            log.info, speech=speech, prepare_images=self.prepare_images,
                                            upload_bot_image=lambda mime, data: bot_media.upload(self.robot or self.token(), mime, data),
                                            prepare_bot_file=lambda part: bot_media.prepare_file(self.robot or self.token(), part),
-                                           send_bot_file=self.send_robot_message, refresh_stream=self.refresh_stream)
+                                           send_bot_file=self.send_robot_message,
+                                           refresh_stream=self.refresh_stream if watch_files else None)
             if binding.get("sync_images") or binding.get("sync_files"):
                 try:
                     self.close_display = display.watch(self.personal, self.ctx.plugin_id)
@@ -139,12 +142,15 @@ class Bridge:
                         from .feishu import FeishuRelay
                         self.personal.feishu = FeishuRelay(self.personal, feishu_binding, self.admit_native, self.ctx.plugin_id)
                         self.personal.feishu.start()
+                except pairing.SetupError as exc:
+                    log.error("Feishu binding inactive: %s", exc)
                 except (ValueError, KeyError, OSError, sqlite3.Error) as exc:
                     log.error("Feishu binding could not be loaded (%s)", type(exc).__name__)
                 self.close_redirects = corrections.watch_redirects(self.personal)
                 if binding.get("sync_files"):
                     self.close_picker = file_hooks.watch_picker(self.personal)
-                self.refresh_stream()
+                if self.personal.refresh_stream:
+                    self.refresh_stream()
                 if self.robot:
                     self.inbox = DwsInbox(self.personal, self.robot)
                     self.inbox.start()
@@ -178,13 +184,8 @@ class Bridge:
                 self.close_stream()
 
     def refresh_stream(self):
-        if (not self.in_gateway or self.stop.is_set()
+        if (self.robot is not None or not self.in_gateway or self.stop.is_set()
                 or time.monotonic() < self.next_stream_check):
-            return
-        relay = getattr(self.personal, "feishu", None)
-        native_feishu = relay is not None and relay.native_ingress
-        native_ding = self.robot is None and self.personal.binding.get("sync_files")
-        if not (native_feishu or native_ding):
             return
         self.next_stream_check = time.monotonic() + 3
         published = getattr(self.ctx._manager, "_gateway_message_injector", None)
@@ -194,10 +195,6 @@ class Bridge:
         from hermes_constants import get_default_hermes_root
         profile = None if self.home == get_default_hermes_root() else self.home.name
         adapters = {_value(platform): adapter for platform, adapter in runner._adapters_for_profile(profile).items()}
-        if native_feishu:
-            relay.use_adapter(adapters.get("feishu"))
-        if not native_ding:
-            return
         adapter = adapters.get("dingtalk")
         if adapter is self.stream_adapter or not hasattr(adapter, "_extract_text"):
             return

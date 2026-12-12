@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 
-from . import dws_transport as wire, robot_stream
+from . import dws_transport as wire, pairing, robot_stream
 from .files import name_of
 
 
@@ -16,14 +16,10 @@ class DwsInbox:
     def __init__(self, mirror, robot):
         self.mirror, self.robot = mirror, robot
         self.binding = mirror.binding
+        pairing.check_dingtalk(self.binding)
         settings = self.binding["dws_ingress"]
-        self.receiver = settings.get("receiver", "cli")
-        if self.receiver not in ("robot", "cli"):
-            raise ValueError("unknown DingTalk receiver")
         self.owner = settings["open_id"]
-        self.since = int(settings["start_sec"])
-        if not self.owner or self.owner == self.binding["bot_id"] or self.since <= 0:
-            raise ValueError("invalid DWS enrollment")
+        self.since = settings["start_sec"]
         self.stop = threading.Event()
         self.wake = threading.Event()
         self.rescan = threading.Event()
@@ -45,21 +41,11 @@ class DwsInbox:
             """)
             con.execute("INSERT OR IGNORE INTO dws_meta VALUES (1,?)", (self.since,))
 
-    def _record(self, con, mid, chat, sender, source):
-        if (chat != self.binding["chat_id"] or sender != self.owner or
-                not isinstance(mid, str) or not mid.strip() or mid.startswith("-") or
-                len(mid) > 256 or "," in mid or mid == self.binding.get("pair_message_id")):
+    def _record(self, con, mid, source):
+        if not robot_stream.valid_id(mid) or mid == self.binding.get("pair_message_id"):
             return False
         return bool(con.execute("INSERT OR IGNORE INTO dws_in(mid,source,received) VALUES (?,?,?)",
                                 (mid, source, time.time())).rowcount)
-
-    def event(self, hint):
-        with self.mirror.db() as con:
-            new = self._record(con, hint.get("message_id"), hint.get("conversation_id"),
-                               hint.get("sender_open_dingtalk_id"), "event")
-        if new:
-            self.wake.set()
-        return new
 
     def robot_event(self, event):
         # Only the scoped child emits events here. Callback senderId and DWS
@@ -70,7 +56,7 @@ class DwsInbox:
             return False
         with self.mirror.db() as con:
             con.execute("BEGIN IMMEDIATE")
-            if not self._record(con, mid, self.binding["chat_id"], self.owner, "robot"):
+            if not self._record(con, mid, "robot"):
                 return False
             if text:
                 status = self.mirror.enqueue_callback(con, mid, text, None)
@@ -96,8 +82,7 @@ class DwsInbox:
         end = min(now, start + 21600)
         while end > start:
             data = self.mirror.dws(wire.history_args(self.binding["bot_id"], start, end))
-            if (data.get("complete") is True and isinstance(data.get("messages"), list)
-                    and not any(data.get(k) for k in ("partial", "hasMore", "failedCount", "truncated"))):
+            if wire.complete_history(data):
                 break
             if end - start <= 10:
                 raise ValueError("incomplete DWS history")
@@ -108,14 +93,14 @@ class DwsInbox:
             return False
         with self.mirror.db() as con:
             for row in data["messages"]:
-                self._record(con, row.get("messageId"), row.get("conversationId"), row.get("senderId"), "history")
+                if row.get("conversationId") == self.binding["chat_id"] and row.get("senderId") == self.owner:
+                    self._record(con, row.get("messageId"), "history")
             con.execute("UPDATE dws_meta SET cursor=max(cursor,?)", (end,))
         self.wake.set()
         return end < now
 
-    def _accept(self, mid):
-        # Treat personal events and media IDs as hints. Re-check sender, DM,
-        # time and resource manifest even if the event came from the shared local bus.
+    def _lookup(self, mid):
+        # Media and history share the same authenticated lookup.
         data = self.mirror.dws(["chat", "message", "list-by-ids", "--msg-ids", mid])
         matches = [m for m in (data.get("result") or {}).get("messages", [])
                    if (m.get("openMessageId") or m.get("messageId")) == mid]
@@ -125,20 +110,15 @@ class DwsInbox:
         stamp = wire.created_sec(msg.get("createTime"))
         if (msg.get("openConversationId") != self.binding["chat_id"]
                 or msg.get("senderOpenDingTalkId") != self.owner or stamp < self.since):
-            return "ignored", False
+            return None
         text, sources = wire.parts(msg)
         sources = [s for s in sources if self.binding.get(
             "sync_images" if s["kind"] == "image" else "sync_files")]
         for src in sources:
             src["name"] = name_of(src["name"])
         if not (text.strip() or sources):
-            return "ignored", False
-        if self.stop.is_set():
-            raise InterruptedError
-        status = self.mirror.callback(mid, text, sources)
-        if not status:
-            raise ValueError("unrecognized DWS callback")
-        return status, stamp
+            return None
+        return text, sources, stamp
 
     def step(self):
         with self.mirror.db() as con:
@@ -148,7 +128,7 @@ class DwsInbox:
             return False
         mid, attempts = row
         try:
-            status, stamp = self._accept(mid)
+            message = self._lookup(mid)
         except Exception as exc:
             with self.mirror.db() as con:
                 con.execute("UPDATE dws_in SET retry_at=?,attempts=attempts+1,error=? WHERE mid=?",
@@ -156,12 +136,18 @@ class DwsInbox:
             if attempts in (0, 4, 10):
                 self.mirror.log("DWS message deferred " + type(exc).__name__)
             return True
+        if self.stop.is_set():
+            return False
         with self.mirror.db() as con:
-            if status == "ignored":
+            con.execute("BEGIN IMMEDIATE")
+            if message is None:
                 con.execute("UPDATE dws_in SET state='ignored',error=NULL WHERE mid=?", (mid,))
-            else:
-                self._finish(con, mid, status, stamp)
-                self.react.set()
+                return True
+            text, sources, stamp = message
+            status = self.mirror.enqueue_callback(con, mid, text, sources)
+            self._finish(con, mid, status, stamp)
+        self.mirror.wake.set()
+        self.react.set()
         return True
 
     def reactions(self):
@@ -189,33 +175,8 @@ class DwsInbox:
                 self.react.wait(30)
             self.react.clear()
 
-    def _ready(self, proc):
-        for line in proc.stderr:
-            if "[event] ready" in line:
-                self.online.set()
-                self.mirror.log("DWS paired consumer ready")
-
-    def _cli_messages(self, proc):
-        log = threading.Thread(target=self._ready, args=(proc,), daemon=True)
-        log.start()
-        try:
-            for line in proc.stdout:
-                if self.stop.is_set():
-                    break
-                try:
-                    hint = json.loads(line)
-                    if isinstance(hint, dict):
-                        self.event(hint)
-                except ValueError:
-                    self.rescan.set()
-        finally:
-            if proc.poll() is None:
-                proc.terminate()
-            log.join(timeout=2)
-
-    def _consumer_command(self):
-        if self.receiver == "cli":
-            return wire.subscribe(self.mirror.cli, self.binding), wire.user_env()
+    @staticmethod
+    def _consumer_command():
         # Some Hermes distributions inject the venv via sys.path at startup.
         # Forward Python dependencies, not other profiles' secrets or the cwd.
         keys = {"PATH", "HOME", "TMPDIR", "LANG", "SSL_CERT_FILE", "SSL_CERT_DIR",
@@ -255,22 +216,19 @@ class DwsInbox:
                     command, env = self._consumer_command()
                     proc = self.consumer = subprocess.Popen(
                         command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                        stderr=subprocess.DEVNULL if self.receiver == "robot" else subprocess.PIPE,
+                        stderr=subprocess.DEVNULL,
                         encoding="utf-8", errors="replace", bufsize=1)
                 with proc:
                     try:
-                        if self.receiver == "robot":
-                            self._robot_messages(proc)
-                            if not self.stop.is_set():
-                                self.mirror.log("DingTalk robot Stream disconnected" if self.online.is_set()
-                                                else "DingTalk robot Stream failed to connect")
-                        else:
-                            self._cli_messages(proc)
+                        self._robot_messages(proc)
+                        if not self.stop.is_set():
+                            self.mirror.log("DingTalk robot Stream disconnected" if self.online.is_set()
+                                            else "DingTalk robot Stream failed to connect")
                     finally:
                         if proc.poll() is None:
                             proc.terminate()
             except Exception as exc:
-                self.mirror.log("DWS listener retry " + type(exc).__name__)
+                self.mirror.log("DingTalk robot Stream retry " + type(exc).__name__)
             finally:
                 with self.lock:
                     self.consumer = None

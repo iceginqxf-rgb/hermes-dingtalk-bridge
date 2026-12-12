@@ -33,6 +33,11 @@ def config(binding, credentials):
     return dict(values, start_sec=int(settings["start_sec"]))
 
 
+def valid_id(mid):
+    return (isinstance(mid, str) and bool(mid.strip()) and len(mid) <= 256
+            and not mid.startswith("-") and "," not in mid)
+
+
 def message(data, scope):
     """Keep the business ID, never the transport ID, webhook or download codes."""
     if not isinstance(data, dict) or str(data.get("conversationType")) != "1":
@@ -47,8 +52,7 @@ def message(data, scope):
     stamp = data.get("createAt")
     if isinstance(stamp, str) and stamp.isdecimal() and len(stamp) <= 16:
         stamp = int(stamp)
-    if (not isinstance(mid, str) or not mid.strip() or len(mid) > 256 or mid.startswith("-")
-            or "," in mid or not isinstance(stamp, int) or stamp < scope["start_sec"] * 1000):
+    if not valid_id(mid) or not isinstance(stamp, int) or stamp < scope["start_sec"] * 1000:
         return None
     event = {"type": "message", "mid": mid, "created_ms": stamp}
     # The normal attachment reader resolves the exact manifest by ID. Never
