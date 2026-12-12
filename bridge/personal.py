@@ -11,7 +11,7 @@ import uuid
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-from . import bot_media, files, images
+from . import bot_media, dws_transport, files, images
 from .pairing import human_text
 
 
@@ -328,7 +328,8 @@ class PersonalMirror:
     def dws(self, args, body=None, *, cwd=None):
         cmd = [self.cli, *args, "--profile", self.binding["profile"], "--format", "json",
                "--timeout", "60" if cwd else "12"]
-        result = subprocess.run(cmd, input=body, cwd=cwd, capture_output=True, text=True, timeout=100 if cwd else 22)
+        result = subprocess.run(cmd, input=body, cwd=cwd, capture_output=True, text=True,
+                                env=dws_transport.user_env(), timeout=100 if cwd else 22)
         if result.returncode:
             reason = "dws-exit-" + str(result.returncode)
             for data in (result.stderr, result.stdout):

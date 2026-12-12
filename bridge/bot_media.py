@@ -121,6 +121,8 @@ def _inline_source(opener, media_id, mime, data):
 
 
 def _upload(opener, token, category, filename, mime, data):
+    if hasattr(token, "upload"):
+        return token.upload(category, filename, mime, data)
     # The media endpoint requires the application token in the query. Never forward it
     # on a redirect, put it in a chat URL or surface a request exception containing it.
     boundary = secrets.token_hex(24)

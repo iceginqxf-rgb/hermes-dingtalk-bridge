@@ -88,6 +88,7 @@ class Bridge:
         self.ctx = ctx
         self.home = home
         self.personal = None
+        self.robot = self.inbox = None
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.gateway = None
@@ -110,10 +111,21 @@ class Bridge:
             binding = pairing.read_json(pairing.data_dir(self.home) / "personal.json")
             if binding.get("binding_version") != 1:
                 return None
+            if "dws_ingress" in binding:
+                from .dws_inbox import DwsInbox
+                from .dws_transport import Robot
+
+                def credentials():
+                    cid = pairing.profile_setting(self.home, "DINGTALK_CLIENT_ID")
+                    if not cid or cid != binding["dws_ingress"]["app_id"]:
+                        raise ValueError("DWS application changed")
+                    return cid, pairing.profile_setting(self.home, "DINGTALK_CLIENT_SECRET")
+
+                self.robot = Robot(binding["dws_bin"], credentials)
             self.personal = PersonalMirror(self.home, binding, self.target, self.send_bot, self.admit_native,
                                            log.info, speech=speech, prepare_images=self.prepare_images,
-                                           upload_bot_image=lambda mime, data: bot_media.upload(self.token(), mime, data),
-                                           prepare_bot_file=lambda part: bot_media.prepare_file(self.token(), part),
+                                           upload_bot_image=lambda mime, data: bot_media.upload(self.robot or self.token(), mime, data),
+                                           prepare_bot_file=lambda part: bot_media.prepare_file(self.robot or self.token(), part),
                                            send_bot_file=self.send_robot_message, refresh_stream=self.refresh_stream)
             if binding.get("sync_images") or binding.get("sync_files"):
                 try:
@@ -133,6 +145,9 @@ class Bridge:
                 if binding.get("sync_files"):
                     self.close_picker = file_hooks.watch_picker(self.personal)
                 self.refresh_stream()
+                if self.robot:
+                    self.inbox = DwsInbox(self.personal, self.robot)
+                    self.inbox.start()
                 self.personal.start()
             return self.personal
 
@@ -149,6 +164,8 @@ class Bridge:
     def close(self):
         self.stop.set()
         with self.lock:
+            if self.inbox:
+                self.inbox.close()
             if self.personal:
                 self.personal.close()
             if self.close_picker:
@@ -178,7 +195,7 @@ class Bridge:
         if not self.personal.binding.get("sync_files"):
             return
         adapter = adapters.get("dingtalk")
-        if adapter is self.stream_adapter or not hasattr(adapter, "_extract_text"):
+        if self.robot or adapter is self.stream_adapter or not hasattr(adapter, "_extract_text"):
             return
         if self.close_stream:
             self.close_stream()
@@ -213,10 +230,13 @@ class Bridge:
         b = self.personal.binding
         uid = b["staff_id"]
         try:
-            resp = _post("https://api.dingtalk.com/v1.0/robot/oToMessages/batchSend", {
-                "robotCode": b["robot_code"], "userIds": [uid], "msgKey": msg_key,
-                "msgParam": json.dumps(message, ensure_ascii=False)
-            }, {"x-acs-dingtalk-access-token": self.token()})
+            body = {"robotCode": b["robot_code"], "userIds": [uid], "msgKey": msg_key,
+                    "msgParam": json.dumps(message, ensure_ascii=False)}
+            if self.robot:
+                resp = self.robot.send(body)
+            else:
+                resp = _post("https://api.dingtalk.com/v1.0/robot/oToMessages/batchSend", body,
+                             {"x-acs-dingtalk-access-token": self.token()})
             if not resp.get("processQueryKey") or any(uid in (resp.get(k) or []) for k in
                    ("flowControlledStaffIdList", "invalidStaffIdList", "filteredStaffIdList")):
                 return False
@@ -311,6 +331,9 @@ class Bridge:
             return None
         if not personal.owns(src, raw):
             return None
+        if self.robot:
+            # A platform reconcile may briefly overlap with a plugin hot reload.
+            return {"action": "skip", "reason": "paired-dws-inbox"}
         sources = images.incoming_sources(event)
         if sources is None and personal.binding.get("sync_files") is True:
             sources = files.incoming(raw)

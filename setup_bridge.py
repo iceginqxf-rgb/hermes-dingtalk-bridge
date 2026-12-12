@@ -13,12 +13,12 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from bridge import pairing, pdf_preview
+from bridge import dws_transport, pairing, pdf_preview
 from bridge.pairing import SetupError
 
 PLUGIN = "dingtalk-bridge"
 FILES = ("__init__.py", "plugin.yaml", "bot_media.py", "corrections.py", "display.py", "feishu.py", "feishu_reactions.py",
-         "feishu_transport.py", "file_hooks.py", "files.py", "images.py", "pairing.py",
+         "dws_inbox.py", "dws_transport.py", "feishu_transport.py", "file_hooks.py", "files.py", "images.py", "pairing.py",
          "pdf_preview.py", "pdf_first_page.js", "personal.py", "register.py", "speech.py")
 SOURCE = Path(__file__).resolve().parent / "bridge"
 SCHEMA = {
@@ -71,7 +71,8 @@ def dws_path(override=None):
 
 
 def query(cli, *args):
-    result = subprocess.run([cli, *args, "--format", "json"], capture_output=True, text=True, timeout=35)
+    result = subprocess.run([cli, *args, "--format", "json"], capture_output=True, text=True,
+                            env=dws_transport.user_env(), timeout=35)
     if result.returncode:
         raise SetupError("DWS 查询失败。请用网关的系统用户检查 dws auth status、组织、权限和机器人可见范围。")
     data = json.loads(result.stdout)
@@ -111,11 +112,43 @@ def selection(home, args):
                 chat_id=dm["openConversationId"], bot_id=bot_id, robot_code=robot_code, dws_bin=cli)
 
 
+def dingtalk_mode(home, mode):
+    with pairing.locked(home) as root:
+        path = root / "personal.json"
+        binding = pairing.read_json(path)
+        if binding.get("binding_version") != 1:
+            raise SetupError("请先配对钉钉私聊。")
+        if mode == "cli":
+            app = pairing.profile_setting(home, "DINGTALK_CLIENT_ID")
+            if not app or not pairing.profile_setting(home, "DINGTALK_CLIENT_SECRET"):
+                raise SetupError("缺少当前机器人的应用凭据。")
+            cli = dws_path(binding.get("dws_bin"))
+            def call(args):
+                return query(cli, "--profile", binding["profile"], *args)
+
+            uid = dws_transport.owner_id(call, binding)
+            prev = binding.get("dws_ingress", {})
+            if prev and (prev.get("open_id") != uid or prev.get("app_id") != app):
+                raise SetupError("个人账号或机器人应用已更换，请核对配对。")
+            start = int(time.time())
+            probe = call(dws_transport.history_args(binding["bot_id"], start-30, start))
+            if not probe.get("complete") or probe.get("partial") or probe.get("failedCount"):
+                raise SetupError("私聊历史无法完整查询，保留当前接入方式。")
+            binding["dws_bin"] = cli
+            binding["dws_ingress"] = {"open_id": uid, "app_id": app, "start_sec": prev.get("start_sec", start)}
+        elif mode == "native":
+            binding.pop("dws_ingress", None)
+        else:
+            raise SetupError("未知的钉钉接入方式。")
+        pairing.write_private(path, binding)
+
+
 def status(home):
     root = pairing.data_dir(home)
     active = pairing.read_json(root / "personal.json")
     pending = pairing.read_json(root / "pairing.json")
     if active.get("binding_version") == 1:
+        print("钉钉接入", "DWS CLI" if active.get("dws_ingress") else "Hermes Stream")
         print("配对已完成。图片同步" + ("已开启。" if active.get("sync_images") else "已关闭。"))
         print("语音、视频和文件同步" + ("已开启。" if active.get("sync_files") else "已关闭。"))
     elif active:
@@ -129,6 +162,17 @@ def status(home):
         with closing(sqlite3.connect(ledger.as_uri() + "?mode=ro", uri=True)) as con:
             print("出站状态", dict(con.execute("SELECT state,COUNT(*) FROM outgoing GROUP BY state")))
             print("等待处理的入站消息", con.execute("SELECT COUNT(*) FROM deferred WHERE delivered=0").fetchone()[0])
+            if active.get("dws_ingress") and con.execute("SELECT 1 FROM sqlite_master WHERE name='dws_meta'").fetchone():
+                rows = con.execute("""
+                    SELECT CASE WHEN o.remote_id IS NOT NULL THEN 'echo'
+                                WHEN d.delivered=1 THEN 'admitted' ELSE i.state END AS stage, COUNT(*)
+                    FROM dws_in i LEFT JOIN deferred d ON d.message_id=i.mid
+                    LEFT JOIN outgoing o ON o.remote_id=i.mid GROUP BY stage
+                """)
+                print("DWS 入站", dict(rows))
+                print("DWS 表情", dict(con.execute("SELECT reaction,COUNT(*) FROM dws_in "
+                                                 "WHERE reaction IS NOT NULL GROUP BY reaction")))
+                print("DWS 最近补查距今秒数", int(time.time())-con.execute("SELECT cursor FROM dws_meta").fetchone()[0])
             if (root / "feishu.json").is_file():
                 if con.execute("SELECT 1 FROM sqlite_master WHERE name='feishu_meta'").fetchone():
                     print("飞书出站", dict(con.execute("SELECT state,COUNT(*) FROM feishu_out GROUP BY state")))
@@ -146,6 +190,7 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("doctor", "install", "finish", "status"):
         commands.add_parser(name)
+    commands.add_parser("dingtalk").add_argument("setting", choices=("cli", "native"))
     commands.add_parser("images").add_argument("setting", choices=("on", "off"))
     commands.add_parser("files").add_argument("setting", choices=("on", "off"))
     feishu = commands.add_parser("feishu")
@@ -192,6 +237,9 @@ def main(argv=None):
                 binding[flag] = args.setting == "on"
                 pairing.write_private(path, binding)
             print("已保存附件同步设置，重载该 profile 的桥接后对新消息生效。")
+        elif args.command == "dingtalk":
+            dingtalk_mode(home, args.setting)
+            print("已保存钉钉接入设置。请按维护文档切换该 profile 的原生平台并重载插件。")
         elif args.command == "feishu":
             from bridge.feishu_transport import enroll
             print("已绑定飞书私聊", enroll(home, args.profile, use_hermes_adapter=args.use_hermes_adapter))

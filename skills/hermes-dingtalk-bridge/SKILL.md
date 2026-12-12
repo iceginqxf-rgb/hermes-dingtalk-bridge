@@ -27,6 +27,14 @@ description: 维护 Hermes Bot Chat 与钉钉、可选飞书原生私聊的文�
 
 钉钉传来的新 PDF 由桥接生成首页并与原件同条提交，点击文件入口使用 Hermes 原生打开方式。旧记录的文件入口可能显示完整路径，点开仍是原件。已停用的附件右侧预览无需随升级恢复。曾经部署过它的旧安装可以按仓库步骤撤回。[旧构建迁移](https://github.com/iceginqxf-rgb/hermes-dingtalk-bridge/blob/main/desktop/README.md#已经安装过旧附件补丁)
 
+## 钉钉 CLI 模式检查
+
+先运行 `python3 -B setup_bridge.py --home "$bridge_home" status`。已有绑定默认沿用原方式。若 `personal.json` 含 `dws_ingress`，本私聊应由网关所属系统账号运行一个 `dws event consume user_im_message_receive_o2o`，并按 profile 和机器人限定范围。此时配置 `platforms.dingtalk.enabled=false` 是预期状态。保留应用凭据和桥接的会话提交权限。共享网关可以有多个独立私聊的消费者。排查时避免停止其他订阅或整个事件总线。
+
+- **入口与补查**。确认 DWS 本人授权和私聊可用，查看 `DWS paired consumer ready` 以及最近一次历史补查时间。用 `dws event status --event user_im_message_receive_o2o --profile "$account" --format json` 检查已配对账号。正常联网时约每 60 秒补查一次，连接未就绪或查询失败时约 15 秒重试。若近期新输入都来自 `history`，检查长连接和 DWS 版本对本人发送事件的过滤。只读历史也不可用时需恢复授权或切回 Stream。
+- **按 ID 验收**。查 `dws_in` 的 `source`、`state`、`reaction`。其中 `queued` 代表已交给回执队列，`deferred.delivered=1` 才代表会话提交已确认。若回执晚到，按 `outgoing.remote_id` 判断镜像回声。机器人回复和表情分别核对，表情失败时只查机器人权限。在已授权的测试里，发一条文字，等历史补查覆盖该时间，确认一次提交、一次回复和一个机器人表情。日志和报告避免输出原文、标识符及凭据。
+- **升级与回退**。保留 `personal.json`、`feishu.json`、最新账本和原始平台设置。切换命令 `python3 -B setup_bridge.py --home "$bridge_home" dingtalk cli` 只更新绑定。重载该 profile 桥接，验证订阅和补查成功，再停用该 profile 的原生钉钉平台。回退时先恢复原生平台原配置并确认连接，再执行同一命令将 `cli` 换成 `native`，重载桥接并核对旧消费者已退出。切换过程中保持会话空闲，按 ID 检查边界时段，不回放旧库。定时任务的投递目标独立管理，保留用户指定的主会话及推送。
+
 ## 根据现象定位
 
 | 现象 | 首先核实 |
