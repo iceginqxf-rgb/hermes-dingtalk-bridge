@@ -73,14 +73,14 @@ diff --git a/apps/desktop/src/app/session/hooks/use-message-stream/gateway-event
 index f8a732384f..9285dfa1ef 100644
 --- a/apps/desktop/src/app/session/hooks/use-message-stream/gateway-event/session-info.ts
 +++ b/apps/desktop/src/app/session/hooks/use-message-stream/gateway-event/session-info.ts
-@@ -42,6 +42,7 @@ import {
-   noteHeldConfirmedPolicy,
-   shouldHoldBackSessionInfoModel
- } from '../../model-pick-ledger'
+@@ -45,6 +45,7 @@
 +import { externalPromptMessages, startedExternalTextPrompt } from '../external-text-prompt'
  import {
    applySessionInfoStatePatch,
    hasSessionInfoStatePatch,
+   HELD_MODEL_PATCH_KEYS,
+   monotonicRevision,
+   PRE_TURN_LIVE_SETTLE_GRACE_MS,
 @@ -158,13 +159,26 @@ function reconcileSessionInfoPendingSubmissions(ctx: GatewayEventContext): void
      const storedId =
        payload?.stored_session_id ?? deps.sessionStateByRuntimeIdRef.current.get(sessionId)?.storedSessionId ?? sessionId
