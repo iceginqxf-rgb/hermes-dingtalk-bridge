@@ -1,5 +1,6 @@
 """Optional second private IM on the same Bot Chat. Every delivery has its own receipt."""
 
+import asyncio
 import fcntl
 import json
 import os
@@ -77,6 +78,9 @@ class FeishuRelay:
         self.last_history = 0
         self.last_auth = 0
         self.lock = threading.Lock()
+        self.native_ingress = binding.get("ingress") == "hermes"
+        self.adapter = None
+        self.restore_adapter = None
         if any(binding.get(k) != mirror.binding.get(k) for k in ("session_id", "principal")):
             raise ValueError("Feishu binding does not match Hermes session owner")
         identity = json.dumps([binding[k] for k in ("app_id", "user_id", "bot_id", "chat_id", "session_id", "principal")])
@@ -188,6 +192,42 @@ class FeishuRelay:
         with self.mirror.db() as db:
             db.execute("INSERT OR IGNORE INTO feishu_in(mid,created_ms) VALUES (?,?)", (mid, created_ms))
         self.wake.set()
+        return True
+
+    def use_adapter(self, adapter):
+        """Observe individual messages after the native bot's admission checks and before batching."""
+        with self.lock:
+            if not self.native_ingress or self.stop.is_set() or self.adapter is adapter:
+                return
+            if self.restore_adapter:
+                self.restore_adapter()
+                self.restore_adapter = None
+            self.adapter = None
+            original = getattr(adapter, "_process_inbound_message", None)
+            if original is None or getattr(adapter, "_app_id", None) != self.binding["app_id"]:
+                return
+
+            async def receive(**event):
+                message = event.get("message")
+                user_id = getattr(event.get("sender_id"), "open_id", None)
+                chat = getattr(message, "chat_id", None)
+                if (not self.stop.is_set() and not event.get("is_bot") and event.get("chat_type") == "p2p"
+                        and user_id == self.binding["user_id"] and chat == self.binding["chat_id"]):
+                    if await asyncio.to_thread(self.remember, event.get("message_id"),
+                                               getattr(message, "create_time", None), chat, user_id):
+                        return
+                return await original(**event)
+
+            def restore():
+                if adapter._process_inbound_message is receive:
+                    adapter._process_inbound_message = original
+
+            adapter._process_inbound_message = receive
+            self.adapter = adapter
+            self.restore_adapter = restore
+            self.reconcile.set()
+            self.wake.set()
+            self.mirror.log("Feishu paired DM connected to Hermes adapter")
 
     def catch_up(self):
         now = int(time.time()) - 1
@@ -330,7 +370,7 @@ class FeishuRelay:
             self.stop.wait(3)
 
     def start(self):
-        self.thread = threading.Thread(target=self.run, name="thor-feishu-delivery", daemon=True)
+        self.thread = threading.Thread(target=self.run, name="bridge-feishu-delivery", daemon=True)
         self.thread.start()
 
     def close(self):
@@ -338,6 +378,10 @@ class FeishuRelay:
         self.wake.set()
         self.reactions.wake.set()
         with self.lock:
+            if self.restore_adapter:
+                self.restore_adapter()
+                self.restore_adapter = None
+                self.adapter = None
             if self.listener is not None:
                 self.listener.stdin.close()
                 stop_consumer(self.listener)
@@ -361,12 +405,12 @@ class FeishuRelay:
                         self.transport.verify_account()
                         self.last_auth = now
                     if reactions is None or not reactions.is_alive():
-                        reactions = threading.Thread(target=self.reactions.run, name="thor-feishu-reactions", daemon=True)
+                        reactions = threading.Thread(target=self.reactions.run, name="bridge-feishu-reactions", daemon=True)
                         reactions.start()
-                    if listener is None or not listener.is_alive():
+                    if not self.native_ingress and (listener is None or not listener.is_alive()):
                         if listener is not None:
                             self.mirror.log("Feishu event listener stopped; restarting")
-                        listener = threading.Thread(target=self.listen, name="thor-feishu-events", daemon=True)
+                        listener = threading.Thread(target=self.listen, name="bridge-feishu-events", daemon=True)
                         listener.start()
                     # The socket delivers live messages. Scan after reconnects and periodically
                     # recover gaps, including during a steady stream of outbound messages.

@@ -214,4 +214,4 @@ def prompt_fields(caption, attachments):
         with path.open("rb") as data:
             digest = hashlib.file_digest(data, "sha256").hexdigest()
         refs.append("@image:" + format_reference_value(str(root / digest / path.name)))
-    return {"text": "\n".join([caption.rstrip(), *refs]), "attachments": attachments}
+    return {"text": "\n\n".join(filter(None, ("\n".join(refs), caption.rstrip()))), "attachments": attachments}

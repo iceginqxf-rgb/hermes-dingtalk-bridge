@@ -1,3 +1,4 @@
+import asyncio
 import io
 import json
 import os
@@ -6,10 +7,11 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
 
 from bridge import feishu
-from bridge.feishu_transport import Transport, message_parts
+from bridge.feishu_transport import Transport, enroll, message_parts
 from bridge.personal import PersonalMirror
 
 
@@ -27,6 +29,96 @@ class FeishuBridgeTests(unittest.TestCase):
 
     def relay(self):
         return feishu.FeishuRelay(self.m, self.binding, self.inject)
+
+    def test_enroll_requires_both_user_send_scopes_before_binding_a_chat(self):
+        for granted, missing in [("im:message:readonly im:message.send_as_user", "im:message"),
+                                 (["im:message"], "im:message.send_as_user")]:
+            state = {"brand": "feishu", "identities": {"user": {"available": True, "scope": granted},
+                                                       "bot": {"available": True}}}
+            with self.subTest(granted=granted), patch.object(Transport, "call", side_effect=[{"workspace": "local"}, state]), \
+                 patch.object(Transport, "api") as api:
+                with self.assertRaises(ValueError) as raised:
+                    enroll(self.home, "local")
+                self.assertIn(missing + "。", str(raised.exception))
+                api.assert_not_called()
+
+    def test_feishu_cli_migration_preserves_verified_owner_and_start_time(self):
+        from bridge import pairing
+        from setup_bridge import main
+        from contextlib import redirect_stdout
+
+        root = self.m.root
+        (self.home / "config.yaml").touch()
+        (self.home / "state.db").touch()
+        pairing.write_private(root / "personal.json", dict(self.owner, binding_version=1))
+        path = root / "feishu.json"
+        state = {"appId": "app", "brand": "feishu", "identities": {
+            "user": {"available": True, "openId": "human", "scope": "im:message im:message.send_as_user"},
+            "bot": {"available": True}}}
+        chats = {"p2p_chats": [{"chat_id": "private", "chatter_id1": "human", "chatter_id2": "robot"}]}
+
+        def switch(*args, code=0):
+            out = io.StringIO()
+            with patch("shutil.which", return_value="lark"), patch.object(pairing, "profile_setting", return_value="app"), \
+                    patch.object(Transport, "call", side_effect=[{"workspace": "local"}, state]), \
+                    patch.object(Transport, "api", side_effect=[{"open_id": "robot"}, chats]), \
+                    patch("sys.stderr", out), redirect_stdout(out):
+                self.assertEqual(main(["--home", str(self.home), "feishu", "--profile", "test", *args]), code)
+                self.assertEqual(main(["--home", str(self.home), "status"]), 0)
+            return out.getvalue()
+
+        self.assertIn("飞书接入 Lark CLI", switch())
+        original = pairing.read_json(path)
+        self.assertIn("飞书接入 Hermes 适配器", switch("--use-hermes-adapter"))
+        self.assertIn("飞书接入 Hermes 适配器", switch())
+        before = path.read_bytes()
+        with patch.dict(state, appId="unrelated"):
+            switch("--use-cli", code=1)
+        self.assertEqual(before, path.read_bytes())
+        self.assertIn("飞书接入 Lark CLI", switch("--use-cli"))
+        self.assertEqual(original, pairing.read_json(path))
+
+    def test_native_adapter_claims_each_paired_dm_once_before_batching(self):
+        self.binding["ingress"] = "hermes"
+        relay = self.relay()
+        original = AsyncMock()
+        adapter = SimpleNamespace(_app_id="app", _process_inbound_message=original)
+        wrong = SimpleNamespace(_app_id="other", _process_inbound_message=original)
+        relay.use_adapter(wrong)
+        self.assertIs(wrong._process_inbound_message, original)
+        relay.use_adapter(adapter)
+
+        def deliver(mid="om_one", uid="human", chat="private", kind="p2p", created=10001, bot=False):
+            asyncio.run(adapter._process_inbound_message(
+                message_id=mid, message=SimpleNamespace(chat_id=chat, create_time=str(created)),
+                sender_id=SimpleNamespace(open_id=uid), chat_type=kind, is_bot=bot, data=None))
+
+        deliver()
+        deliver()
+        deliver("om_two")
+        original.assert_not_awaited()
+        for override in ({"uid": "other"}, {"chat": "other"}, {"kind": "group"}, {"bot": True},
+                         {"created": 1}, {"mid": None}):
+            deliver(**override)
+        self.assertEqual(original.await_count, 6)
+        with self.m.db() as db:
+            self.assertEqual([r[0] for r in db.execute("SELECT mid FROM feishu_in ORDER BY rowid")],
+                             ["om_one", "om_two"])
+        relay.use_adapter(None)
+        self.assertIs(adapter._process_inbound_message, original)
+        relay.use_adapter(adapter)
+        relay.close()
+        self.assertIs(adapter._process_inbound_message, original)
+
+    def test_native_adapter_mode_keeps_history_recovery_without_starting_a_second_socket(self):
+        self.binding["ingress"] = "hermes"
+        relay = self.relay()
+        with patch.object(relay.transport, "verify_account"), patch.object(relay, "listen") as listen, \
+             patch.object(relay.reactions, "run"), patch.object(relay, "catch_up", side_effect=relay.stop.set) as recover, \
+             patch.object(relay, "send_one", return_value=True), patch.object(relay, "accept_one"):
+            relay.run()
+        recover.assert_called_once()
+        listen.assert_not_called()
 
     def test_live_subscription_reconnects_after_clean_eof(self):
         relay = self.relay()

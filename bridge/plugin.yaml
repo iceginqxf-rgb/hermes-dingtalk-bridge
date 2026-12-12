@@ -7,4 +7,5 @@ author: iceginqxf-rgb
 provides_hooks:
   - pre_gateway_dispatch
   - on_interim_message
+  - pre_llm_call
   - post_llm_call

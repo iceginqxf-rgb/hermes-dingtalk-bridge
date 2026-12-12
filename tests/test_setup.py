@@ -124,6 +124,21 @@ print(json.dumps(data))
         self.src.commit()
         self.assertEqual(self.bridge.target(), (None, None))
 
+    def test_desktop_can_pair_the_existing_cli_created_bot_chat(self):
+        self.src.execute("ALTER TABLE sessions ADD COLUMN title TEXT")
+        self.src.execute("UPDATE sessions SET created_source='cli'")
+        self.src.execute("UPDATE sessions SET title='Bot Chat' WHERE id='room'")
+        self.src.commit()
+        code = self.begin()
+        self.event(code)
+        self.admit(code, session="other")
+        self.admit(code, session="room", surface_v1={"client": {"kind": "cli"}})
+        with self.assertRaises(pairing.SetupError):
+            pairing.finish(self.home)
+        self.admit(code, session="room")
+        self.assertTrue(pairing.finish(self.home))
+        self.assertEqual(pairing.read_json(self.root / "personal.json")["session_id"], "room")
+
     def test_wrong_account_robot_chat_and_automation_cannot_enroll(self):
         code = self.begin()
         self.assertEqual(self.begin(), code)
@@ -171,14 +186,20 @@ print(json.dumps(data))
         sys.modules[name] = plugin
         spec.loader.exec_module(plugin)
         hooks, unload = {}, []
-        ctx = SimpleNamespace(register_hook=hooks.__setitem__, on_unload=unload.append)
+        ctx = SimpleNamespace(plugin_id="dingtalk-bridge", register_hook=hooks.__setitem__, on_unload=unload.append)
         with patch.dict(os.environ, {"HERMES_HOME":str(self.home / "unrelated"), "_HERMES_GATEWAY":"0"}):
             plugin.register(ctx)
         self.addCleanup(unload[0])
         self.bridge = hooks["pre_gateway_dispatch"].__self__
         self.assertEqual(self.bridge.home, self.home)
+        hint = hooks["pre_llm_call"]
+        self.assertIsNone(hint(session_id="room"))
         self.pair()
         hooks["post_llm_call"](session_id="room", assistant_response="hello", turn_id="turn")
+        self.assertIn("MEDIA:", hint(session_id="room")["context"])
+        self.assertIsNone(hint(session_id="other"))
+        with patch.dict(self.bridge.personal.binding, sync_images=False, sync_files=False):
+            self.assertIsNone(hint(session_id="room"))
         self.assertEqual(self.bridge.target(), ("room", "local:dm:room"))
         with self.bridge.personal.db() as con:
             self.assertEqual(con.execute("SELECT body FROM outgoing").fetchone()[0], "hello")

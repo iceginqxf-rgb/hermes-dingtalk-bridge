@@ -46,6 +46,19 @@ class DwsTest(unittest.TestCase):
         self.assertIn("--flatten", args)
         self.assertEqual(args[args.index("--open-dingtalk-id")+1], "peer")
 
+    def test_cli_receivers_do_not_require_hermes_platform_adapters(self):
+        # A CLI-only gateway can accept attachments without a native IM adapter.
+        service = Bridge(object(), self.home)
+        service.in_gateway = True
+        service.personal = self.m
+        service.robot = self.robot
+        service.personal.binding["sync_files"] = True
+        service.personal.feishu = Mock(native_ingress=False)
+        service.gateway = Mock()
+        service.refresh_stream()
+        service.gateway._adapters_for_profile.assert_not_called()
+        service.personal.feishu.use_adapter.assert_not_called()
+
     def test_hint_then_history_and_restart_are_one_turn(self):
         self.assertTrue(self.inbox.event(self.hint))
         self.assertFalse(self.inbox.event(self.hint))

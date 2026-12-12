@@ -17,7 +17,7 @@ from bridge import dws_transport, pairing, pdf_preview
 from bridge.pairing import SetupError
 
 PLUGIN = "dingtalk-bridge"
-FILES = ("__init__.py", "plugin.yaml", "bot_media.py", "corrections.py", "feishu.py", "feishu_reactions.py",
+FILES = ("__init__.py", "plugin.yaml", "bot_media.py", "corrections.py", "display.py", "feishu.py", "feishu_reactions.py",
          "dws_inbox.py", "dws_transport.py", "feishu_transport.py", "file_hooks.py", "files.py", "images.py", "pairing.py",
          "pdf_preview.py", "pdf_first_page.js", "personal.py", "register.py", "speech.py")
 SOURCE = Path(__file__).resolve().parent / "bridge"
@@ -157,6 +157,9 @@ def status(home):
         print("等待 Hermes 确认。" if pending.get("sender_id") else "等待钉钉私聊确认。")
     else:
         print("尚未配对。")
+    feishu = pairing.read_json(root / "feishu.json")
+    if feishu:
+        print("飞书接入", "Hermes 适配器" if feishu.get("ingress") == "hermes" else "Lark CLI")
     ledger = root / "delivery.sqlite"
     if ledger.exists():
         with closing(sqlite3.connect(ledger.as_uri() + "?mode=ro", uri=True)) as con:
@@ -173,7 +176,7 @@ def status(home):
                 print("DWS 表情", dict(con.execute("SELECT reaction,COUNT(*) FROM dws_in "
                                                  "WHERE reaction IS NOT NULL GROUP BY reaction")))
                 print("DWS 最近补查距今秒数", int(time.time())-con.execute("SELECT cursor FROM dws_meta").fetchone()[0])
-            if (root / "feishu.json").is_file():
+            if feishu:
                 if con.execute("SELECT 1 FROM sqlite_master WHERE name='feishu_meta'").fetchone():
                     print("飞书出站", dict(con.execute("SELECT state,COUNT(*) FROM feishu_out GROUP BY state")))
                     print("飞书入站", dict(con.execute("SELECT state,COUNT(*) FROM feishu_in GROUP BY state")))
@@ -193,7 +196,11 @@ def main(argv=None):
     commands.add_parser("dingtalk").add_argument("setting", choices=("cli", "native"))
     commands.add_parser("images").add_argument("setting", choices=("on", "off"))
     commands.add_parser("files").add_argument("setting", choices=("on", "off"))
-    commands.add_parser("feishu").add_argument("--profile", required=True, help="已授权的飞书 lark-cli profile")
+    feishu = commands.add_parser("feishu")
+    feishu.add_argument("--profile", required=True, help="已授权的飞书 lark-cli profile")
+    mode = feishu.add_mutually_exclusive_group()
+    mode.add_argument("--use-cli", action="store_true", help="由 lark-cli 接收事件，保留配对和补查起点")
+    mode.add_argument("--use-hermes-adapter", action="store_true", help="复用此 profile 已连接的飞书适配器")
     pair = commands.add_parser("pair")
     bot = pair.add_mutually_exclusive_group(required=True)
     bot.add_argument("--bot", help="钉钉机器人的准确显示名")
@@ -240,7 +247,9 @@ def main(argv=None):
             print("已保存钉钉接入设置。请按维护文档切换该 profile 的原生平台并重载插件。")
         elif args.command == "feishu":
             from bridge.feishu_transport import enroll
-            print("已绑定飞书私聊", enroll(home, args.profile))
+            name = enroll(home, args.profile, use_hermes_adapter=args.use_hermes_adapter, use_cli=args.use_cli)
+            print("已绑定飞书私聊", name)
+            print("请用 status 核实接入方式，变更后重载此 profile 的桥接。")
         elif args.command == "finish":
             print("配对完成，新消息将开始同步。" if pairing.finish(home) else "已经完成配对。")
         else:

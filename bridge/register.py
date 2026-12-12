@@ -12,7 +12,7 @@ import urllib.request
 from contextlib import closing
 from pathlib import Path
 
-from . import bot_media, corrections, file_hooks, files, images, pairing, speech
+from . import bot_media, corrections, display, file_hooks, files, images, pairing, speech
 from .personal import PersonalMirror
 
 log = logging.getLogger("hermes.dingtalk_bridge")
@@ -96,6 +96,7 @@ class Bridge:
         self.token_expiry = 0
         self.in_gateway = os.environ.get("_HERMES_GATEWAY") == "1"
         self.close_picker = None
+        self.close_display = None
         self.close_redirects = None
         self.stream_adapter = None
         self.close_stream = None
@@ -126,6 +127,11 @@ class Bridge:
                                            upload_bot_image=lambda mime, data: bot_media.upload(self.robot or self.token(), mime, data),
                                            prepare_bot_file=lambda part: bot_media.prepare_file(self.robot or self.token(), part),
                                            send_bot_file=self.send_robot_message, refresh_stream=self.refresh_stream)
+            if binding.get("sync_images") or binding.get("sync_files"):
+                try:
+                    self.close_display = display.watch(self.personal, self.ctx.plugin_id)
+                except ImportError:
+                    log.info("Hermes transcript display hook unavailable")
             if self.in_gateway:
                 try:
                     feishu_binding = pairing.read_json(self.personal.root / "feishu.json")
@@ -138,7 +144,7 @@ class Bridge:
                 self.close_redirects = corrections.watch_redirects(self.personal)
                 if binding.get("sync_files"):
                     self.close_picker = file_hooks.watch_picker(self.personal)
-                    self.refresh_stream()
+                self.refresh_stream()
                 if self.robot:
                     self.inbox = DwsInbox(self.personal, self.robot)
                     self.inbox.start()
@@ -164,14 +170,21 @@ class Bridge:
                 self.personal.close()
             if self.close_picker:
                 self.close_picker()
+            if self.close_display:
+                self.close_display()
             if self.close_redirects:
                 self.close_redirects()
             if self.close_stream:
                 self.close_stream()
 
     def refresh_stream(self):
-        if (not self.in_gateway or not self.personal.binding.get("sync_files") or self.stop.is_set()
+        if (not self.in_gateway or self.stop.is_set()
                 or time.monotonic() < self.next_stream_check):
+            return
+        relay = getattr(self.personal, "feishu", None)
+        native_feishu = relay is not None and relay.native_ingress
+        native_ding = self.robot is None and self.personal.binding.get("sync_files")
+        if not (native_feishu or native_ding):
             return
         self.next_stream_check = time.monotonic() + 3
         published = getattr(self.ctx._manager, "_gateway_message_injector", None)
@@ -180,9 +193,13 @@ class Bridge:
             return
         from hermes_constants import get_default_hermes_root
         profile = None if self.home == get_default_hermes_root() else self.home.name
-        adapter = next((adapter for platform, adapter in runner._adapters_for_profile(profile).items()
-                        if _value(platform) == "dingtalk"), None)
-        if self.robot or adapter is self.stream_adapter or not hasattr(adapter, "_extract_text"):
+        adapters = {_value(platform): adapter for platform, adapter in runner._adapters_for_profile(profile).items()}
+        if native_feishu:
+            relay.use_adapter(adapters.get("feishu"))
+        if not native_ding:
+            return
+        adapter = adapters.get("dingtalk")
+        if adapter is self.stream_adapter or not hasattr(adapter, "_extract_text"):
             return
         if self.close_stream:
             self.close_stream()
@@ -348,6 +365,18 @@ class Bridge:
         if self.personal:
             self.personal.wake.set()
 
+    def attachment_context(self, session_id=None, **kwargs):
+        personal = self.personal
+        if personal is None or session_id != personal.binding["session_id"]:
+            return None
+        if personal.binding.get("sync_images") or personal.binding.get("sync_files"):
+            return {"context": (
+                "This Bot Chat has an attachment channel to the owner's paired private chats. "
+                "When sending or returning a requested attachment, put MEDIA: immediately followed by "
+                "its actual absolute path on a separate line in your reply. Quote the path if it has spaces. "
+                "A plain path is appropriate when the user asks only for its location."
+            )}
+
     def on_final(self, session_id=None, assistant_response=None, turn_id=None, **kwargs):
         personal = self.activate()
         if personal and session_id == personal.binding["session_id"] and session_id == self.target()[0]:
@@ -359,6 +388,7 @@ def register(ctx):
     bridge = Bridge(ctx, Path(__file__).resolve().parents[2])
     ctx.register_hook("pre_gateway_dispatch", bridge.on_dispatch)
     ctx.register_hook("on_interim_message", bridge.on_interim)
+    ctx.register_hook("pre_llm_call", bridge.attachment_context)
     ctx.register_hook("post_llm_call", bridge.on_final)
     ctx.on_unload(bridge.close)
     if not bridge.activate() and bridge.in_gateway:

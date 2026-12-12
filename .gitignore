@@ -12,4 +12,5 @@ plugin-data/
 logs/
 pairing.json
 personal.json
+feishu.json
 dingtalk-bridge-state.json
