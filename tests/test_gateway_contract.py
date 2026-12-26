@@ -74,7 +74,7 @@ class GatewayContract(unittest.TestCase):
         mirror.finish_correction.side_effect = lambda keys, accepted: calls.append(("finish", accepted))
         agent = InterruptControlMixin()
         agent._executing_tools = True
-        agent.steer = lambda text: calls.append(("agent", text)) or True
+        agent.steer = lambda text, *, voice=None: calls.append(("agent", text)) or True
 
         async def while_running(sid, generation, apply):
             if generation != 7:
@@ -103,7 +103,7 @@ class GatewayContract(unittest.TestCase):
                 with self.assertRaises(AuthorityRefusal):
                     asyncio.run(call(generation=6))
                 self.assertEqual(calls[-2:], [("reserve", "mid-turn correction"), ("finish", False)])
-                agent.steer = lambda text: False
+                agent.steer = lambda text, *, voice=None: False
                 self.assertEqual(asyncio.run(call())["status"], "rejected")
                 self.assertEqual(calls[-1], ("finish", False))
                 count = mirror.reserve_correction.call_count
