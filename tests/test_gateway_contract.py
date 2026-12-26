@@ -3,8 +3,10 @@
 import asyncio
 import io
 import json
+import os
 import shutil
 import sqlite3
+import sys
 import tempfile
 import threading
 import unittest
@@ -17,6 +19,42 @@ from bridge.register import Bridge
 
 
 class GatewayContract(unittest.TestCase):
+    def test_hermes_discovers_two_links_to_one_checkout_with_separate_ledgers(self):
+        from hermes_cli.plugins_discovery import scan_directory
+        from hermes_cli.plugins_loader import PluginLoaderMixin
+        from setup_bridge import PLUGIN, SOURCE
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(sys.modules):
+            root = Path(tmp).resolve()
+            mirrors = []
+            for seq, name in enumerate(("first", "second"), 1):
+                home = root / "profiles" / name
+                plugins = home / "plugins"
+                plugins.mkdir(parents=True)
+                (plugins / PLUGIN).symlink_to(SOURCE, target_is_directory=True)
+                data = home / "plugin-data" / PLUGIN
+                data.mkdir(parents=True)
+                (data / "personal.json").write_text(json.dumps({
+                    "binding_version": 1, "session_id": name, "start_seq": seq, "start_message_id": 0,
+                }))
+                manifest, = scan_directory(plugins, source="user")
+                module = PluginLoaderMixin()._load_directory_module(
+                    manifest, module_name="hermes_plugins.fixture_" + name)
+                hooks = {}
+                ctx = SimpleNamespace(manifest=manifest, plugin_id=PLUGIN, register_hook=hooks.__setitem__,
+                                      on_unload=self.addCleanup)
+                with patch.dict(os.environ, {"HERMES_HOME": str(root), "_HERMES_GATEWAY": "0"}):
+                    module.register(ctx)
+                mirrors.append(hooks["pre_gateway_dispatch"].__self__.personal)
+            for seq, mirror in enumerate(mirrors, 1):
+                name = mirror.home.name
+                self.assertEqual(mirror.binding["session_id"], name)
+                self.assertEqual(mirror.dbfile, root / "profiles" / name / "plugin-data" / PLUGIN / "delivery.sqlite")
+                with mirror.db() as con:
+                    self.assertEqual(con.execute("SELECT seq FROM cursor").fetchone()[0], seq)
+            self.assertFalse(mirrors[0].dbfile.samefile(mirrors[1].dbfile))
+            self.assertFalse((root / "plugin-data").exists())
+
     def test_bridge_history_uses_the_admitted_caption_and_one_copy_of_each_attachment(self):
         from bridge import display, pairing
         from agent import history_commentary
@@ -235,7 +273,7 @@ class GatewayContract(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp).resolve()
-            with sqlite3.connect(home / "state.db") as con:
+            with closing(sqlite3.connect(home / "state.db")) as con, con:
                 con.execute("CREATE TABLE session_admissions(seq,admission_id,target_session_id,payload_json,principal_id)")
             photo = home / "attachment.png"
             Image.new("RGB", (3, 2), "purple").save(photo)

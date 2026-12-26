@@ -49,17 +49,45 @@ def check_receivers(home):
     pairing.check_feishu(pairing.read_json(root / "feishu.json"))
 
 
-def install(home):
+def installation_mode(dest):
+    if dest.is_symlink():
+        try:
+            return "linked" if dest.samefile(SOURCE) else "foreign"
+        except OSError:
+            return "broken"
+    if dest.is_dir():
+        return "copy"
+    return "occupied" if dest.exists() else "missing"
+
+
+def show_installation(home):
+    labels = {"linked": "共享软链接（当前仓库）", "foreign": "软链接指向其他位置",
+              "broken": "软链接失效或不可读", "copy": "独立目录", "occupied": "安装位置被占用",
+              "missing": "未安装"}
+    print("桥接安装", labels[installation_mode(home / "plugins" / PLUGIN)])
+
+
+def install(home, *, link=False):
     check_schema(home)
     check_receivers(home)
     dest = home / "plugins" / PLUGIN
-    if dest.is_symlink():
-        raise SetupError("目标插件是已有符号链接，请先核实它的来源。")
-    if dest.exists():
-        if dest.is_dir() and all((dest / f).is_file() and (dest / f).read_bytes() == (SOURCE / f).read_bytes() for f in FILES):
+    mode = installation_mode(dest)
+    if mode in ("foreign", "broken"):
+        raise SetupError("已保留其他或失效的软链接，请核实原目标后按安装 SOP 迁移。")
+    if not all((SOURCE / f).is_file() for f in FILES):
+        raise SetupError("仓库中的桥接文件不完整，请核对检出目录。")
+    if mode == "linked":
+        return "已链接到当前仓库。源码更新后请重载该 profile 的桥接。"
+    if mode != "missing":
+        if link:
+            raise SetupError("已保留原安装。请按安装 SOP 备份并移出原目录后再执行 install --link。")
+        if mode == "copy" and all((dest / f).is_file() and (dest / f).read_bytes() == (SOURCE / f).read_bytes() for f in FILES):
             return "已安装相同版本。"
         raise SetupError("目标位置已有不同版本，已保留。升级方法见 skills/hermes-im-bridge/SKILL.md。")
     dest.parent.mkdir(parents=True, exist_ok=True)
+    if link:
+        dest.symlink_to(SOURCE, target_is_directory=True)
+        return "已链接到当前仓库。请按 SOP 启用该 profile 的桥接，已有配对可直接沿用。"
     with tempfile.TemporaryDirectory(prefix=".bridge-install-", dir=home) as tmp:
         staged = Path(tmp) / PLUGIN
         staged.mkdir()
@@ -159,6 +187,7 @@ def dingtalk_mode(home, mode):
 
 
 def status(home):
+    show_installation(home)
     root = pairing.data_dir(home)
     active = pairing.read_json(root / "personal.json")
     pending = pairing.read_json(root / "pairing.json")
@@ -218,8 +247,10 @@ def main(argv=None):
     parser.add_argument("--home", type=Path, required=True, help="目标 Hermes profile 的目录")
     parser.add_argument("--dws", help="DWS 可执行文件的路径，默认从 PATH 查找")
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("doctor", "install", "finish", "status"):
+    for name in ("doctor", "finish", "status"):
         commands.add_parser(name)
+    commands.add_parser("install").add_argument("--link", action="store_true",
+                                               help="将插件目录软链接到当前仓库的 bridge/，默认安装独立副本")
     commands.add_parser("dingtalk").add_argument("setting", choices=("robot", "native"))
     commands.add_parser("images").add_argument("setting", choices=("on", "off"))
     commands.add_parser("files").add_argument("setting", choices=("on", "off"))
@@ -237,8 +268,9 @@ def main(argv=None):
     try:
         check_home(home)
         if args.command == "install":
-            print(install(home))
+            print(install(home, link=args.link))
         elif args.command == "doctor":
+            show_installation(home)
             check_schema(home)
             check_receivers(home)
             print("Hermes 数据库具备桥接所需字段。")

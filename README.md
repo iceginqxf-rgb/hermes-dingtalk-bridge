@@ -12,6 +12,8 @@
 
 一套桥接代码服务多个机器人。每个 Hermes profile 各自绑定一个 Bot Chat、一个钉钉机器人私聊和可选的一个飞书机器人私聊。每份绑定独立保存账号、同步起点和投递回执。桌面与手机沿用已有的 Hermes 连接，网关负责持续在线。
 
+**多机器人只维护一份源码。** 推荐在网关的固定仓库目录执行 [`install --link`](docs/INSTALL.md#4-安装桥接和维护技能)。每个 profile 的 `plugins/dingtalk-bridge` 指向同一个 `bridge/`，维护技能也共享一份 `SKILL.md`。更新一次仓库，逐个重载验收。已有独立副本可[保留原配对迁移](docs/INSTALL.md#从独立目录迁移到软链接)。
+
 | 平台 | 首次设置 | 专用私聊的日常收发 |
 | --- | --- | --- |
 | [钉钉](docs/INSTALL.md#6-钉钉机器人收件) | 启用机器人 Stream，授权 DWS 本人账号，在 Hermes 和钉钉各发一次口令 | 独立收件程序通过机器人 Stream 接收私聊。DWS CLI 负责本人消息、历史补查、附件、机器人回复和表情 |
@@ -34,7 +36,7 @@
 
 ## 兼容和维护
 
-- 安装助手支持 macOS 和 Linux 网关。当前桥接版本 `1.8.0` 在 [Hermes `1ff481fcaad0`](https://github.com/NousResearch/hermes-agent/commit/1ff481fcaad098983aca57b61aa7f836be0a3b55) 上做过离线回归。已核对 DWS `1.0.72`、Lark CLI `1.0.101` 和钉钉 Stream SDK `0.24.3`。
+- 安装助手支持 macOS 和 Linux 网关。桥接 `1.9.0` 在 [Hermes `a988e9639f58`](https://github.com/NousResearch/hermes-agent/commit/a988e9639f58908cfcbce0b48cee99783ea792ef) 上做过离线回归。已核对 DWS `1.0.72`、Lark CLI `1.0.101` 和钉钉 Stream SDK `0.24.3`。
 - 收发与 PDF 预览在网关插件中完成。Mac 实时气泡及附件分行共用一份可选补丁。升级后先看新版表现，有需要再按[桌面维护说明](desktop/README.md)处理。iOS 无需打补丁。
 - 遇到延迟或重复时，可以直接告诉 bot「用 hermes-im-bridge 维护技能检查这个会话的收件、补查和去重」。先查看已有回执，代发实测消息需另行授权。
 

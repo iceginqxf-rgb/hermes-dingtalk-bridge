@@ -380,13 +380,27 @@ class Bridge:
             personal.queue_reply(session_id, turn_id, assistant_response or "")
 
 
+def _profile_home(ctx):
+    # Keep the installation path lexical until AFTER removing plugins/<name>.
+    # Resolving the plugin itself loses the profile on a shared checkout.
+    declared = getattr(getattr(ctx, "manifest", None), "path", None)
+    folder = Path(declared) if declared else Path(__file__).parent
+    if (not folder.is_absolute() or folder.name != "dingtalk-bridge" or folder.parent.name != "plugins"
+            or not (folder / "register.py").samefile(__file__)):
+        raise pairing.SetupError("无法确定插件所属的 profile，请检查 plugins/dingtalk-bridge 安装路径。")
+    return folder.parent.parent.resolve()
+
+
 def register(ctx):
-    # Installation is profile-local. A shared gateway may have a different process-level HERMES_HOME.
-    bridge = Bridge(ctx, Path(__file__).resolve().parents[2])
+    bridge = Bridge(ctx, _profile_home(ctx))
     ctx.register_hook("pre_gateway_dispatch", bridge.on_dispatch)
     ctx.register_hook("on_interim_message", bridge.on_interim)
     ctx.register_hook("pre_llm_call", bridge.attachment_context)
     ctx.register_hook("post_llm_call", bridge.on_final)
     ctx.on_unload(bridge.close)
+    if bridge.in_gateway:
+        log.info("DingTalk bridge registered version=%s mode=%s",
+                 getattr(getattr(ctx, "manifest", None), "version", "unknown"),
+                 "link" if (bridge.home / "plugins/dingtalk-bridge").is_symlink() else "copy")
     if not bridge.activate() and bridge.in_gateway:
         threading.Thread(target=bridge.wait_for_pair, name="dingtalk-bridge-pairing", daemon=True).start()

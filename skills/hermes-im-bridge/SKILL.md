@@ -1,6 +1,6 @@
 ---
 name: hermes-im-bridge
-description: 维护 Hermes Bot Chat 与钉钉、飞书私聊的同步。安装或升级桥接、切换钉钉机器人 Stream、DWS 和 Lark CLI、检查长连接、本人身份、重复投递、定时任务、公开进度、附件和 Mac 实时气泡时使用。
+description: 维护 Hermes Bot Chat 与钉钉、飞书私聊的同步。安装或升级桥接、检查多机器人共享源码及软链接、切换钉钉机器人 Stream、DWS 和 Lark CLI、检查长连接、本人身份、重复投递、定时任务、公开进度、附件和 Mac 实时气泡时使用。
 ---
 
 # Hermes 钉钉与飞书桥接维护
@@ -11,8 +11,15 @@ description: 维护 Hermes Bot Chat 与钉钉、飞书私聊的同步。安装�
 
 1. 核对 Bot Chat、所属 Hermes profile、运行网关的系统账号和安装目录。同一网关可以运行多个机器人。按 profile 分别检查，每次只处理当前一对私聊。首次安装或迁移按[安装 SOP](https://github.com/iceginqxf-rgb/hermes-dingtalk-bridge/blob/main/docs/INSTALL.md)执行。
 2. 在仓库根目录将 `bridge_home` 设为该 profile 的实际目录，运行 `python3 -B setup_bridge.py --home "$bridge_home" status`。核对 `plugin-data/dingtalk-bridge/` 内的 `personal.json`、可选的 `feishu.json` 和 `delivery.sqlite`。两份绑定应指向同一会话和本人。报告仅列版本、接入方式、时间、计数和脱敏后的错误。
-3. `status` 显示保存的接入方式和回执。还要核实实际加载的插件版本、对应账号的消费者、最近补查和消息提交。专用私聊优先使用钉钉机器人 Stream 和飞书 Lark CLI 机器人收件。共用钉钉应用保留原生入口。飞书应用如还有其他原生业务，先保留现有部署并规划专用应用。只读检查可沿用已有回执，不用发新消息。
+3. `status` 显示磁盘安装方式、保存的接入方式和回执。还要核实实际加载的插件版本、对应账号的消费者、最近补查和消息提交。专用私聊优先使用钉钉机器人 Stream 和飞书 Lark CLI 机器人收件。共用钉钉应用保留原生入口。飞书应用如还有其他原生业务，先保留现有部署并规划专用应用。只读检查可沿用已有回执，不用发新消息。
 4. 排障时按同一条消息的 ID 对照平台创建时间、实时事件或补查、会话提交、开始处理、用户气泡和回复回执。只有本人明确允许时才代发或补发，限定账号、接收方、内容和条数。
+
+## 共享插件检查
+
+1. 从 1.9.0 起，推荐在固定的仓库根目录执行 `python3 -B setup_bridge.py --home "$bridge_home" install --link`。每个 profile 的 `plugins/dingtalk-bridge` 链接到仓库的 `bridge/`。已有独立目录按[迁移步骤](https://github.com/iceginqxf-rgb/hermes-dingtalk-bridge/blob/main/docs/INSTALL.md#从独立目录迁移到软链接)操作。只安装维护技能的 profile 无需安装插件。
+2. `status` 应显示「共享软链接（当前仓库）」。用 `readlink "$bridge_home/plugins/dingtalk-bridge"` 核对指向。失效或指向其他位置时先确认原仓库位置、分支和版本，检查维护技能的链接。不要在断链处创建新配对。独立目录部署按文件和版本比对。
+3. 每个 profile 独立保留 `config.yaml`、`.env`、`state.db`、`plugin-data/dingtalk-bridge/`、附件与技能附记。先从宿主清单的逻辑安装路径定位 profile，再解析根目录。若升级后找不到绑定，先查宿主是否把安装路径提前解析成了仓库路径。禁止把私有数据复制到共享仓库去适配。
+4. 在对应网关日志查重载之后的 `DingTalk bridge registered version=… mode=link`，再查 `DingTalk robot Stream ready` 和飞书消费者。注册日志仅说明插件代码已载入。核对该 profile 的实际会话、回执、补查游标和消费者数量后再判断是否正常。
 
 ## Hermes Desktop 升级后
 
@@ -118,9 +125,9 @@ SQL
 
 升级网关或桥接插件时，核对所属 profile 的启用状态、`file.attach`、会话提交接口、`session.redirect`、钉钉回调和所用 SQLite 字段。打断模式可通过网关中的 `busy redirect capture enabled` 日志确认桥接已接入。只升级桌面时，执行上面的「Hermes Desktop 升级后」步骤。[插件与宿主改动清单](https://github.com/iceginqxf-rgb/hermes-dingtalk-bridge/blob/main/desktop/README.md#哪些功能需要改-hermes)
 
-1. 用新版仓库的 `python3 -B setup_bridge.py --home "$bridge_home" status` 核对收件配置和待确认队列。等活跃投递完成后，用目标 profile 的 `hermes plugins disable dingtalk-bridge` 暂停。命名 profile 在 `hermes` 后加 `-p <名字>`。查看 CLI 的热重载结果，必要时按当前部署约定重载服务。
-2. 升级前在 profile 私有目录备份原 `plugins/dingtalk-bridge/` 和 `plugin-data/dingtalk-bridge/`。运行中的 SQLite 账本用 SQLite 备份 API 或 `.backup`。已完全停用的实例也可以整体备份数据目录。绑定和授权材料保留在本机。
+1. 先核对安装方式和影响范围。更新共享仓库前，列出指向该仓库的全部 profile，记录 `git rev-parse HEAD`、工作区改动及原启用状态。先用独立检出目录测试新版。命名 profile 在 `hermes` 后加 `-p <名字>`。逐个检查 `status` 和活跃会话，等待投递完成。修改共享源码前用 `hermes plugins disable dingtalk-bridge` 暂停所有受影响的已启用实例，确认连接退出。只迁移一份独立目录时仅处理该 profile，可按本机网关支持的方式在空闲时切换并立即热重载。
+2. 在各自的 profile 私有目录备份 `plugin-data/dingtalk-bridge/`。运行中的 SQLite 账本用 SQLite 备份 API 或 `.backup`。完全停用的实例也可整体备份数据目录。旧独立副本等到安装 SOP 的迁移步骤再移出 `plugins/`。软链接记录原指向和提交号。绑定和授权材料保留在本机。
 3. 若提示「需迁移」，先按[升级前检查](https://github.com/iceginqxf-rgb/hermes-dingtalk-bridge/blob/main/docs/INSTALL.md#升级前检查)处理。钉钉旧个人监听和飞书原生接管已移除。若绑定格式无法识别，先核对身份与账本，保留原部署。
-4. 运行 `python3 -B setup_bridge.py --home "$bridge_home" doctor`。通过后，把旧源码目录移到 `plugins/` 之外，在新版仓库执行 `python3 -B setup_bridge.py --home "$bridge_home" install`。按安装 SOP 第 4 步核对主文档的软链接和本机 `references/`，已链接的主文档随仓库更新。按原 profile 启用并验收。
-5. 回退时先停新版，恢复原源码、绑定和平台设置。保留最新账本，如新版已投递，先核对回执和兼容性再启动旧版。
-6. 只想停用时，禁用桥接并将 `plugins.entries.dingtalk-bridge.allow_gateway_injection` 设置为 `false` 即可。要卸载，再从该 profile 移出桥接源码目录。专用 CLI 接入停用后，如需继续使用原生收件，恢复该 profile 原先的平台设置并核对连接。原生钉钉适配器、DWS 的其他用途和 Hermes 会话可继续使用。需要撤销本人授权时，先确认该 DWS 账号是否还服务其他应用，再由本人在相应账号内撤销。
+4. [共享仓库只更新一次](https://github.com/iceginqxf-rgb/hermes-dingtalk-bridge/blob/main/docs/INSTALL.md#更新共享仓库)。首次迁移用 `install --link`，已有正确链接可直接复用。逐个执行 `python3 -B setup_bridge.py --home "$bridge_home" doctor` 和 `status`，检查技能主文档链接和本机 `references/`。按原启用状态逐个恢复、核对热重载和收件。只改文档时无需重载网关。
+5. 单独回退时暂停该实例，将链接本身移出 `plugins/`，恢复原独立副本或另行检出的兼容版本。所有实例一起回退时才切换共享仓库版本。保留最新账本和配对，核对回执与兼容性后再启动。切勿在链接目录内覆盖文件或递归删除共享源码。
+6. 只想停用时，禁用桥接并将 `plugins.entries.dingtalk-bridge.allow_gateway_injection` 设置为 `false` 即可。要卸载，再从该 profile 移出桥接链接本身或独立目录。专用 CLI 接入停用后，如需继续使用原生收件，恢复该 profile 原先的平台设置并核对连接。原生钉钉适配器、DWS 的其他用途和 Hermes 会话可继续使用。需要撤销本人授权时，先确认该 DWS 账号是否还服务其他应用，再由本人在相应账号内撤销。

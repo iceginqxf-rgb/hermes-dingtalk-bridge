@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -21,7 +22,7 @@ class FileTraffic(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name).resolve()
-        with sqlite3.connect(self.home / "state.db") as con:
+        with closing(sqlite3.connect(self.home / "state.db")) as con, con:
             con.execute("CREATE TABLE session_admissions(seq,admission_id,target_session_id,payload_json,principal_id)")
         self.binding = dict(start_seq=0, session_id="s", principal="owner", sync_files=True, chat_id="dm",
                             bot_id="bot", robot_code="robot", sender_id="member", staff_id="staff", corp_id="org")
@@ -37,7 +38,7 @@ class FileTraffic(unittest.TestCase):
                               send_bot_file=self.send_file)
 
     def admit(self, text, seq=1, principal="owner", source="desktop"):
-        with sqlite3.connect(self.home / "state.db") as con:
+        with closing(sqlite3.connect(self.home / "state.db")) as con, con:
             con.execute("INSERT INTO session_admissions VALUES (?,?,?,?,?)",
                         (seq, str(seq), "s", json.dumps({"text":text, "surface_v1":{"client":{"kind":source}}}), principal))
 

@@ -6,6 +6,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from email.message import Message
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
@@ -20,7 +21,7 @@ class BotImages(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name)
-        with sqlite3.connect(self.home / "state.db") as src:
+        with closing(sqlite3.connect(self.home / "state.db")) as src, src:
             src.execute("CREATE TABLE session_admissions(seq,admission_id,target_session_id,payload_json,principal_id)")
         self.binding = dict(start_seq=0, principal="owner", sync_images=True, session_key="local:bot",
                             staff_id="employee", robot_code="paired-robot")

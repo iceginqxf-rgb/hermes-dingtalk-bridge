@@ -5,6 +5,7 @@
 | 当前状态 | 从这里开始 |
 | --- | --- |
 | 第一次安装 | 第 1 步。先用 Hermes 原生钉钉适配器配对，再切到独立的机器人收件程序 |
+| 已有软链接，只更新插件 | 先按第 1 步确认所有共用仓库的 profile，再按[更新共享仓库](#更新共享仓库)操作 |
 | 已有桥接，要升级或切换收件 | 从第 1 步的[升级前检查](#升级前检查)开始，保留配对和投递账本。升级完成后直接到第 8 步验收 |
 | 同一应用还在服务群聊、其他人或定时任务 | 先列出现有用途。钉钉可继续使用 Stream，飞书可复用已有连接。不要直接关闭仍被其他业务使用的平台 |
 | 只想检查运行状态 | 第 1 步和第 8 步的只读检查。无需登录新账号、发消息或重置绑定 |
@@ -15,7 +16,7 @@
 
 在实际运行网关的 macOS 或 Linux 主机上，用服务所属的系统账号操作。安装助手使用 Python 3.9 或更新版本，插件运行在 Hermes 的 Python 环境。手机和桌面选中同一网关上的同一个 Bot Chat。长连接由网关主动建立，桥接无需新增公网端口。
 
-已有检出目录可直接使用。首次下载时运行以下命令。
+把仓库放在网关账号能长期读取、只有可信维护者能修改的固定目录。共用一份源码的机器人只需检出一次。避免使用临时目录或随时会切换分支的开发副本。首次下载时运行以下命令。
 
 ```sh
 git clone https://github.com/iceginqxf-rgb/hermes-dingtalk-bridge.git
@@ -48,7 +49,7 @@ python3 -B setup_bridge.py --home "$bridge_home" status
 
 ### 升级前检查
 
-在新版本仓库执行上面的 `status`，此时仍保留线上插件。**首次安装直接从第 2 步继续。** 已配对的实例按以下顺序升级。
+**首次安装直接从第 2 步继续。** 已配对的实例先在当前仓库执行 `status`。显示「共享软链接（当前仓库）」时按[更新共享仓库](#更新共享仓库)操作。显示其他位置或失效时，先核对 `readlink "$bridge_home/plugins/dingtalk-bridge"` 和原安装记录。原来是独立目录的实例按以下顺序升级。
 
 1. 记下当前收件连接、平台设置和同步范围。若飞书应用还在用 Hermes 接收群聊等其他业务，先保留现有部署并规划专用应用。不要用同一应用开启第二条连接。
 2. 按[维护技能](../skills/hermes-im-bridge/SKILL.md#暂停升级和回退)暂停目标桥接并备份。只对提示「需迁移」的入口执行下表中的操作。已显示「机器人 Stream + DWS CLI」「Hermes Stream」或「飞书接入 Lark CLI」的入口沿用原绑定。
@@ -58,7 +59,7 @@ python3 -B setup_bridge.py --home "$bridge_home" status
    | 钉钉曾用 DWS 个人事件收件 | 确认旧监听已退出。专用机器人按[第 6 步](#6-钉钉机器人收件)检查依赖并执行 `python3 -B setup_bridge.py --home "$bridge_home" dingtalk robot`。原生共享应用按该节的原生回退说明操作 |
    | 飞书 `ingress=hermes` | 按[第 7 步](#7-可选接入飞书私聊)核对原工作区和命名 profile。停用该应用的原生连接后，执行 `python3 -B setup_bridge.py --home "$bridge_home" feishu --profile "$feishu_profile" --use-cli`。这个参数只用于迁移旧绑定 |
 
-3. 再次运行 `status` 和 `python3 -B setup_bridge.py --home "$bridge_home" doctor`。确认身份、应用和会话都匹配，检查通过后再替换插件、同步维护技能并启用。按第 6、7 步核对连接，逐个机器人验收。检查失败时恢复原绑定、源码和平台设置，保留最新投递记录。不要清空数据库或重新发配对口令。
+3. 再次运行 `status` 和 `python3 -B setup_bridge.py --home "$bridge_home" doctor`。检查通过后按[从独立目录迁移到软链接](#从独立目录迁移到软链接)替换插件，核对维护技能并启用。按第 6、7 步核对连接，逐个机器人验收。检查失败时恢复原安装和平台设置，保留最新投递记录。不要清空数据库或重新发配对口令。
 
 ## 2. 接通钉钉机器人
 
@@ -97,14 +98,43 @@ dws auth login --device  # 无桌面环境
 
 ## 4. 安装桥接和维护技能
 
+### 首次安装
+
+每个 profile 各执行一次。推荐使用 1.9.0 起提供的 `install --link`。它在 `$bridge_home/plugins/dingtalk-bridge` 建立指向当前仓库 `bridge/` 的绝对软链接。每个 profile 独立保存 `.env`、`state.db`、`plugin-data/dingtalk-bridge/`、附件和缓存。
+
 ```sh
 python3 -B setup_bridge.py --home "$bridge_home" doctor
-python3 -B setup_bridge.py --home "$bridge_home" install
+python3 -B setup_bridge.py --home "$bridge_home" install --link
+python3 -B setup_bridge.py --home "$bridge_home" status
 bridge_hermes config set plugins.entries.dingtalk-bridge.allow_gateway_injection true
 bridge_hermes plugins enable dingtalk-bridge
 ```
 
-`doctor` 检查数据库字段、DWS 程序和凭据配置。`install` 仅安装桥接源码。相同版本可复用，遇到其他版本会保留原目录并提示升级。会话提交权限让已配对的输入进入指定 Bot Chat。
+`doctor` 检查数据库字段、DWS 程序和凭据配置。`status` 应显示「共享软链接（当前仓库）」。重复执行 `install --link` 会复用正确的链接，遇到独立目录、其他链接或失效链接时保留现场。会话提交权限让已配对的输入进入指定 Bot Chat。需要固定版本时，空安装位置可用不带 `--link` 的 `install` 安装独立副本。
+
+### 从独立目录迁移到软链接
+
+先完成[升级前检查](#升级前检查)，核对旧目录下的本地改动，保留原启用状态。旧版插件按源码真实路径寻找配对，请先确认目标仓库的 `bridge/plugin.yaml` 至少为 1.9.0。以下命令只处理已暂停且备份过数据的单个 profile。
+
+```sh
+bridge_plugin="${bridge_home:?先完成第 1 步}/plugins/dingtalk-bridge"
+if [ -d "$bridge_plugin" ] && [ ! -L "$bridge_plugin" ] && [ -f "$bridge_plugin/plugin.yaml" ]; then
+  mkdir -p "$bridge_home/backups" &&
+  bridge_backup=$(mktemp -d "$bridge_home/backups/im-bridge.XXXXXXXX") &&
+  mv "$bridge_plugin" "$bridge_backup/dingtalk-bridge" &&
+  python3 -B setup_bridge.py --home "$bridge_home" install --link
+fi
+python3 -B setup_bridge.py --home "$bridge_home" status
+```
+
+记下 `$bridge_backup`。确认是当前仓库链接、配对仍在且接入方式正确，再为原本启用的实例运行 `bridge_hermes plugins enable dingtalk-bridge`。核实第 8 步后再迁移下一个。失败时保持暂停，只移走已核实的链接本身，把备份目录移回原位，再按原状态启用。保留现有账本和附件。
+
+### 更新共享仓库
+
+1. 列出指向同一 `bridge/` 的所有 profile，记录当前 `git rev-parse HEAD` 和原启用状态。先在独立检出目录审阅和测试目标版本，核对发布说明和各 profile 的 `status`。有旧收件配置时先按第 1 步迁移。
+2. 等相关会话和投递空闲，按[维护技能](../skills/hermes-im-bridge/SKILL.md#暂停升级和回退)暂停相关桥接并分别备份。确认工作区干净后，只在固定仓库更新一次到已验证的提交。可以先 `git fetch origin`，再用 `git merge --ff-only "$verified_commit"`，其中 `verified_commit` 为已验证的提交号。
+3. 对每个 profile 执行 `doctor` 和 `status`，逐个恢复原启用状态，确认新版已重载、连接和账本正常。无需重新安装、重新链接或配对。进程内的 Python 模块需要重载，子进程重启时会直接读取磁盘代码。
+4. 共用仓库的所有链接会一起跟随版本变化。要回退整个仓库，先暂停相关实例，再切回记录的版本。只回退一个实例时，单独把该链接移到备份目录，用原版副本或独立检出的旧版恢复它。移动仓库时同时检查插件和技能链接。
 
 ### 共享维护技能
 
@@ -128,7 +158,7 @@ fi
 
 刷新技能列表，确认 `hermes-im-bridge` 只出现一次，能打开主文档和当前 profile 的附记。Hermes 可能记录源文件位于技能目录之外的提示，先核对实际链接目标。Codex 如需共用，在其技能目录下将 `hermes-im-bridge` **整个目录**链接到仓库的 `skills/hermes-im-bridge/`，以便发现技能。
 
-以后只需更新仓库中的主文档。移动仓库后要重新链接。桥接插件代码仍按升级流程单独部署。
+只更新维护文档时，各入口会读到同一份文件，按需刷新技能列表。改动插件源码时按[更新共享仓库](#更新共享仓库)执行。
 
 **后文的重载**只针对选中的 profile。优先使用现有部署的插件热重载。也可在目标会话空闲、投递已确认后，依次运行 `bridge_hermes plugins disable dingtalk-bridge` 和 `bridge_hermes plugins enable dingtalk-bridge`，核对网关已载入。若部署要求重启，先检查共享网关上的其他会话。不要额外启动第二个网关。
 
@@ -211,7 +241,7 @@ python3 -B setup_bridge.py --home "$bridge_home" status
 
 ## 8. 验收与交付
 
-先执行 `python3 -B setup_bridge.py --home "$bridge_home" status`。这里显示保存的接入方式和账本状态。是否在线还需要核对第 6、7 步的消费者及日志。只有得到明确的账号、对象和条数授权时，安装 bot 才代发测试消息。
+先执行 `python3 -B setup_bridge.py --home "$bridge_home" status`。这里显示磁盘安装方式、保存的接入方式和账本状态。重载后在网关日志核对 `DingTalk bridge registered` 的版本与 `mode=link` 或 `mode=copy`，再核对第 6、7 步的消费者和最近补查。只有得到明确的账号、对象和条数授权时，安装 bot 才代发测试消息。
 
 | 检查 | 通过标准 |
 | --- | --- |

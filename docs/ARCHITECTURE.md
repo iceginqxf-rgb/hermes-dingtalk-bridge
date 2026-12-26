@@ -17,6 +17,14 @@ flowchart LR
     L --> F
 ```
 
+## 共享源码与独立数据
+
+从 1.9.0 开始，每个 profile 的 `plugins/dingtalk-bridge` 可以软链接到同一个仓库的 `bridge/`。Hermes 仍为每个 profile 分别注册钩子，创建独立的桥接实例和收件连接。`skills/hermes-im-bridge/SKILL.md` 可单独链接，各自的 `references/` 仍在本机。
+
+注册入口从 `ctx.manifest.path` 取得安装目录。宿主未提供路径时，使用模块加载时的 `__file__` 所在目录。先核对 `plugins/dingtalk-bridge` 的目录结构和入口文件，再向上两级取 profile 根目录，最后才解析该根目录的软链接。先解析插件链接会丢失 profile 信息，共享网关进程的 `HERMES_HOME` 也可能属于另一个机器人。无法识别安装目录时停止注册。
+
+每个实例从自己的 profile 读取 `.env`、`state.db`、`plugin-data/dingtalk-bridge/` 内的配对和投递账本。附件和缓存也留在各自的 profile。仓库只存代码和通用文档。更新共享源码会影响所有链接到它的实例，包括重新启动的收件子进程。按[安装 SOP](INSTALL.md#更新共享仓库)统一更新、逐个重载。
+
 ## 两个身份怎样绑定
 
 `setup_bridge.py pair` 从 `dws profile list` 选择企业账号，用 `chat bot find` 和 `chat +conversation-info` 确认机器人与一对一会话。钉钉应用的凭据属于特定 Hermes profile。一个随机口令在 15 分钟内验证两个独立的事实。

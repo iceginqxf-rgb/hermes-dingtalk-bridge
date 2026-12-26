@@ -14,6 +14,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
+from uuid import uuid4
 
 import setup_bridge as setup
 from bridge import pairing
@@ -175,9 +176,8 @@ print(json.dumps(data))
             with self.assertRaises(pairing.SetupError):
                 pairing.finish(self.home)
 
-    def test_installed_plugin_registers_and_pairs_using_its_own_home(self):
-        folder = self.home / "plugins/dingtalk-bridge"
-        name = "installed_bridge_fixture"
+    def load_plugin(self, folder, *, manifest_path=None):
+        name = "installed_bridge_fixture_" + uuid4().hex
         spec = importlib.util.spec_from_file_location(name, folder / "__init__.py",
                                                       submodule_search_locations=[str(folder)])
         plugin = importlib.util.module_from_spec(spec)
@@ -187,9 +187,15 @@ print(json.dumps(data))
         spec.loader.exec_module(plugin)
         hooks, unload = {}, []
         ctx = SimpleNamespace(plugin_id="dingtalk-bridge", register_hook=hooks.__setitem__, on_unload=unload.append)
+        if manifest_path:
+            ctx.manifest = SimpleNamespace(path=str(manifest_path))
         with patch.dict(os.environ, {"HERMES_HOME":str(self.home / "unrelated"), "_HERMES_GATEWAY":"0"}):
             plugin.register(ctx)
         self.addCleanup(unload[0])
+        return hooks
+
+    def test_installed_plugin_registers_and_pairs_using_its_own_home(self):
+        hooks = self.load_plugin(self.home / "plugins/dingtalk-bridge")
         self.bridge = hooks["pre_gateway_dispatch"].__self__
         self.assertEqual(self.bridge.home, self.home)
         hint = hooks["pre_llm_call"]
@@ -203,6 +209,58 @@ print(json.dumps(data))
         self.assertEqual(self.bridge.target(), ("room", "local:dm:room"))
         with self.bridge.personal.db() as con:
             self.assertEqual(con.execute("SELECT body FROM outgoing").fetchone()[0], "hello")
+
+    def test_link_migration_reuses_the_profile_and_can_roll_back(self):
+        self.pair()
+        dest = self.home / "plugins" / setup.PLUGIN
+        original = self.home / "backup"
+        binding = (self.root / "personal.json").read_bytes()
+        with self.assertRaisesRegex(pairing.SetupError, "保留原安装"):
+            setup.install(self.home, link=True)
+        self.assertFalse(dest.is_symlink())
+        dest.rename(original)
+        self.action("install", "--link")
+        self.assertTrue(dest.is_symlink())
+        self.assertEqual(dest.resolve(), setup.SOURCE)
+        self.assertIn("共享软链接", self.action("status"))
+        self.assertIn("已链接", self.action("install", "--link"))
+        # Even if Python reports a physical source path, the manifest keeps the profile.
+        hooks = self.load_plugin(dest.resolve(), manifest_path=dest)
+        mirror = hooks["pre_gateway_dispatch"].__self__.personal
+        self.assertEqual(mirror.dbfile, self.root / "delivery.sqlite")
+        hooks["post_llm_call"](session_id="room", assistant_response="one reply", turn_id="turn")
+        dest.unlink()
+        original.rename(dest)
+        self.assertIn("独立目录", self.action("status"))
+        restored = self.load_plugin(dest)["pre_gateway_dispatch"].__self__.personal
+        with restored.db() as con:
+            self.assertEqual([r[0] for r in con.execute("SELECT body FROM outgoing")], ["one reply"])
+        self.assertEqual((self.root / "personal.json").read_bytes(), binding)
+
+    def test_link_without_manifest_keeps_the_logical_path(self):
+        dest = self.home / "plugins" / setup.PLUGIN
+        dest.rename(self.home / "backup")
+        self.action("install", "--link")
+        self.assertEqual(self.load_plugin(dest)["pre_gateway_dispatch"].__self__.home, self.home)
+
+    def test_registration_rejects_ambiguous_or_unrelated_paths(self):
+        from bridge.register import _profile_home
+        for folder in (setup.SOURCE, Path("plugins") / setup.PLUGIN, self.home / "plugins" / setup.PLUGIN):
+            with self.subTest(folder=folder), self.assertRaises(pairing.SetupError):
+                _profile_home(SimpleNamespace(manifest=SimpleNamespace(path=str(folder))))
+
+    def test_install_never_replaces_an_unrelated_or_broken_link(self):
+        dest = self.home / "plugins" / setup.PLUGIN
+        original = self.home / "original"
+        dest.rename(original)
+        for target, label in ((original, "其他位置"), (self.home / "missing", "失效")):
+            dest.symlink_to(target)
+            self.assertIn(label, self.action("status"))
+            for link in (False, True):
+                with self.assertRaisesRegex(pairing.SetupError, "软链接"):
+                    setup.install(self.home, link=link)
+                self.assertEqual(os.readlink(dest), str(target))
+            dest.unlink()
 
     def test_legacy_receivers_block_install_before_writing_files(self):
         dest = self.home / "plugins" / setup.PLUGIN
