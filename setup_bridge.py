@@ -58,7 +58,7 @@ def install(home):
     if dest.exists():
         if dest.is_dir() and all((dest / f).is_file() and (dest / f).read_bytes() == (SOURCE / f).read_bytes() for f in FILES):
             return "已安装相同版本。"
-        raise SetupError("目标位置已有不同版本，已保留。升级方法见 skills/hermes-dingtalk-bridge/SKILL.md。")
+        raise SetupError("目标位置已有不同版本，已保留。升级方法见 skills/hermes-im-bridge/SKILL.md。")
     dest.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".bridge-install-", dir=home) as tmp:
         staged = Path(tmp) / PLUGIN

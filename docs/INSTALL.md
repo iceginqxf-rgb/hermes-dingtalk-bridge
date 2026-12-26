@@ -51,7 +51,7 @@ python3 -B setup_bridge.py --home "$bridge_home" status
 在新版本仓库执行上面的 `status`，此时仍保留线上插件。**首次安装直接从第 2 步继续。** 已配对的实例按以下顺序升级。
 
 1. 记下当前收件连接、平台设置和同步范围。若飞书应用还在用 Hermes 接收群聊等其他业务，先保留现有部署并规划专用应用。不要用同一应用开启第二条连接。
-2. 按[维护技能](../skills/hermes-dingtalk-bridge/SKILL.md#暂停升级和回退)暂停目标桥接并备份。只对提示「需迁移」的入口执行下表中的操作。已显示「机器人 Stream + DWS CLI」「Hermes Stream」或「飞书接入 Lark CLI」的入口沿用原绑定。
+2. 按[维护技能](../skills/hermes-im-bridge/SKILL.md#暂停升级和回退)暂停目标桥接并备份。只对提示「需迁移」的入口执行下表中的操作。已显示「机器人 Stream + DWS CLI」「Hermes Stream」或「飞书接入 Lark CLI」的入口沿用原绑定。
 
    | 旧配置 | 在网关的 Python 环境中操作 |
    | --- | --- |
@@ -106,13 +106,29 @@ bridge_hermes plugins enable dingtalk-bridge
 
 `doctor` 检查数据库字段、DWS 程序和凭据配置。`install` 仅安装桥接源码。相同版本可复用，遇到其他版本会保留原目录并提示升级。会话提交权限让已配对的输入进入指定 Bot Chat。
 
-在同一 profile 安装维护技能。已有本机定制说明时先备份并比对差异，将本机专用部分保留在 `references/` 中，再更新主文档。以下命令保留同目录的其他文件。
+### 共享维护技能
+
+维护技能叫 `hermes-im-bridge`。将仓库放在网关账号能长期读取的固定位置。每个 Hermes profile 使用自己的技能目录，只把 `SKILL.md` 链接到同一份仓库文件。各自的 `references/` 留在本机，不提交到仓库。
+
+**旧版迁移**。如已安装 `hermes-dingtalk-bridge` 技能，先备份并比对主文档，把私有改动留在本机附记。将旧技能目录改名为 `hermes-im-bridge`，把原 `SKILL.md` 移到技能目录之外，再执行下方命令。若新目录已存在或旧目录本身是软链接，先核对指向和附记，避免覆盖。更新其他技能中的调用名，仓库名、网关插件名和配对目录保持原样。
+
+从仓库根目录为每个目标 profile 执行一次。只安装技能时可单独执行这一段。
 
 ```sh
-skill_dir="$bridge_home/skills/hermes-dingtalk-bridge"
-install -d "$skill_dir"
-install -m 600 skills/hermes-dingtalk-bridge/SKILL.md "$skill_dir/SKILL.md"
+skill_source="$(pwd -P)/skills/hermes-im-bridge/SKILL.md"
+skill_dir="${bridge_home:?请先完成第 1 步}/skills/hermes-im-bridge"
+if [ ! -f "$skill_source" ] || [ -L "$skill_dir" ]; then
+  echo "请检查仓库路径和目标技能目录" >&2
+elif [ -e "$skill_dir/SKILL.md" ] || [ -L "$skill_dir/SKILL.md" ]; then
+  [ "$skill_dir/SKILL.md" -ef "$skill_source" ] || echo "目标已存在，请先核对原文件和本机附记" >&2
+else
+  mkdir -p "$skill_dir" && ln -s "$skill_source" "$skill_dir/SKILL.md"
+fi
 ```
+
+刷新技能列表，确认 `hermes-im-bridge` 只出现一次，能打开主文档和当前 profile 的附记。Hermes 可能记录源文件位于技能目录之外的提示，先核对实际链接目标。Codex 如需共用，在其技能目录下将 `hermes-im-bridge` **整个目录**链接到仓库的 `skills/hermes-im-bridge/`，以便发现技能。
+
+以后只需更新仓库中的主文档。移动仓库后要重新链接。桥接插件代码仍按升级流程单独部署。
 
 **后文的重载**只针对选中的 profile。优先使用现有部署的插件热重载。也可在目标会话空闲、投递已确认后，依次运行 `bridge_hermes plugins disable dingtalk-bridge` 和 `bridge_hermes plugins enable dingtalk-bridge`，核对网关已载入。若部署要求重启，先检查共享网关上的其他会话。不要额外启动第二个网关。
 
@@ -205,6 +221,6 @@ python3 -B setup_bridge.py --home "$bridge_home" status
 | 进度和表情 | 只同步配置允许的公开发言。钉钉桥接的 🤔 说明桥接已接收，飞书的 🤔 通常等到这条消息实际开始处理 |
 | 每个方向试一张带配文的非私人图片 | 检查图片和正文各一份，用户写的链接保留。机器人回图用独立一行 `MEDIA:/完整路径/文件名`，含空格时给路径加双引号 |
 | 已开通音频、视频或文件 | 以每个发送身份核对附件数量、可播放性和下载文件。两页 PDF 应在同一条消息里显示首页缩略图并能打开完整原件 |
-| 桌面气泡或附件排版异常 | 先用[维护技能](../skills/hermes-dingtalk-bridge/SKILL.md)核对网关已开始的提交，再检查[Mac 补丁与离线回放](../desktop/README.md)。只在确认需要时改动桌面构建 |
+| 桌面气泡或附件排版异常 | 先用[维护技能](../skills/hermes-im-bridge/SKILL.md)核对网关已开始的提交，再检查[Mac 补丁与离线回放](../desktop/README.md)。只在确认需要时改动桌面构建 |
 
 交付时列清已验证的入口和客户端、尚未实测的步骤，以及仍在使用的原生平台。多机器人按不同 profile 各做一次，避免跨私聊投递。

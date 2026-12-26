@@ -6,7 +6,7 @@
 
 > 请按 https://github.com/iceginqxf-rgb/hermes-dingtalk-bridge/blob/main/docs/INSTALL.md 帮我接入一个 Hermes Bot Chat。先和我确认要绑定的账号、机器人私聊，以及允许同步的文字和附件。复用已有配置，专用私聊优先让钉钉和飞书都用机器人身份收消息。需要我扫码、授权或发送配对口令时再叫我。保留其他会话和定时任务，装好维护技能后带我逐端验收。
 
-[安装和迁移 SOP](docs/INSTALL.md) · [技术方案](docs/ARCHITECTURE.md) · [升级和排障技能](skills/hermes-dingtalk-bridge/SKILL.md) · [Mac 显示补丁](desktop/README.md)
+[安装和迁移 SOP](docs/INSTALL.md) · [技术方案](docs/ARCHITECTURE.md) · [升级和排障技能](skills/hermes-im-bridge/SKILL.md) · [Mac 显示补丁](desktop/README.md)
 
 ## 接入方式
 
@@ -36,6 +36,6 @@
 
 - 安装助手支持 macOS 和 Linux 网关。当前桥接版本 `1.8.0` 在 [Hermes `1ff481fcaad0`](https://github.com/NousResearch/hermes-agent/commit/1ff481fcaad098983aca57b61aa7f836be0a3b55) 上做过离线回归。已核对 DWS `1.0.72`、Lark CLI `1.0.101` 和钉钉 Stream SDK `0.24.3`。
 - 收发与 PDF 预览在网关插件中完成。Mac 实时气泡及附件分行共用一份可选补丁。升级后先看新版表现，有需要再按[桌面维护说明](desktop/README.md)处理。iOS 无需打补丁。
-- 遇到延迟或重复时，可以直接告诉 bot「用 hermes-dingtalk-bridge 维护技能检查这个会话的收件、补查和去重」。先查看已有回执，代发实测消息需另行授权。
+- 遇到延迟或重复时，可以直接告诉 bot「用 hermes-im-bridge 维护技能检查这个会话的收件、补查和去重」。先查看已有回执，代发实测消息需另行授权。
 
 桥接源码与文档采用 [MIT 许可](LICENSE)。桌面补丁保留 [Hermes 上游许可](desktop/LICENSE.hermes)。
