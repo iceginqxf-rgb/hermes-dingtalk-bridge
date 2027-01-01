@@ -36,7 +36,7 @@
 
 ## 兼容和维护
 
-- 安装助手支持 macOS 和 Linux 网关。桥接 `1.9.0` 在 [Hermes `a988e9639f58`](https://github.com/NousResearch/hermes-agent/commit/a988e9639f58908cfcbce0b48cee99783ea792ef) 上做过离线回归。已核对 DWS `1.0.72`、Lark CLI `1.0.101` 和钉钉 Stream SDK `0.24.3`。
+- 安装助手支持 macOS 和 Linux 网关。桥接 `1.9.2` 在 [Hermes `4de55effa943`](https://github.com/NousResearch/hermes-agent/commit/4de55effa9431cf7b7952f9548355fbcce4daf3a) 上做过离线回归。纯文字历史跳过元数据和附件路由解析，平台与回执不一致时保持宿主显示，单条异常回执不再干扰同批正常附件。桌面补丁兼容多条排队输入合并后的去重。已核对 DWS `1.0.72`、Lark CLI `1.0.101` 和钉钉 Stream SDK `0.24.3`。
 - 收发与 PDF 预览在网关插件中完成。Mac 实时气泡及附件分行共用一份可选补丁。升级后先看新版表现，有需要再按[桌面维护说明](desktop/README.md)处理。iOS 无需打补丁。
 - 遇到延迟或重复时，可以直接告诉 bot「用 hermes-im-bridge 维护技能检查这个会话的收件、补查和去重」。先查看已有回执，代发实测消息需另行授权。
 

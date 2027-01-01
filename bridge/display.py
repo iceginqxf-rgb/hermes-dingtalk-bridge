@@ -47,6 +47,13 @@ def project(rows, mirror, plugin_id):
             continue
         meta = row.get("display_metadata") or {}
         try:
+            # Most long histories contain text only. Avoid parsing plugin route IDs
+            # or opening the admissions store for these rows.
+            visible = row.get("display_content", row.get("text", row.get("content")))
+            if isinstance(visible, list):
+                visible = "\n".join(p["text"] for p in visible if isinstance(p, dict) and isinstance(p.get("text"), str))
+            if not isinstance(visible, str) or ("@file:" not in visible and "@image:" not in visible):
+                continue
             if isinstance(meta, str):
                 meta = json.loads(meta)
             if not isinstance(meta, dict) or any(meta.get(k) for k in ("model_only", "withheld_prompt", "content_refused")):
@@ -59,11 +66,8 @@ def project(rows, mirror, plugin_id):
                 continue
             if len(key) != 4 and not (len(key) == 5 and key[3] == "feishu"):
                 continue
-            visible = row.get("display_content", row.get("text", row.get("content")))
-            if isinstance(visible, list):
-                visible = "\n".join(p["text"] for p in visible if isinstance(p, dict) and isinstance(p.get("text"), str))
-            if isinstance(visible, str) and ("@file:" in visible or "@image:" in visible):
-                selected.setdefault(rid, []).append((index, meta, visible))
+            platform = "feishu" if len(key) == 5 else "dingtalk"
+            selected.setdefault(rid, []).append((index, meta, visible, platform))
         except (TypeError, ValueError):
             continue
     if not selected:
@@ -78,11 +82,19 @@ def project(rows, mirror, plugin_id):
                                  f"AND target_session_id=? AND request_id IN ({marks})",
                                  (binding["principal"], binding["session_id"], *batch))
             for rid, encoded in records:
-                payload = json.loads(encoded)
-                prompt = attachment_prompt(payload, mirror.home)
+                # An unreadable legacy receipt must not disable rendering of its
+                # neighbours. Leave this row as filtered by the host.
+                try:
+                    payload = json.loads(encoded)
+                    # An inconsistent legacy receipt must not relabel the other channel's message.
+                    if payload["surface_v1"]["client"]["name"] != selected[rid][0][3]:
+                        continue
+                    prompt = attachment_prompt(payload, mirror.home)
+                except (ValueError, KeyError, AttributeError, TypeError):
+                    continue
                 if prompt is None:
                     continue
-                for index, meta, visible in selected[rid]:
+                for index, meta, visible, _platform in selected[rid]:
                     # Never restore text or an attachment that the public view redacted.
                     if payload["text"] not in visible:
                         continue

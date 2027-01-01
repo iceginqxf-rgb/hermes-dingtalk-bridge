@@ -14,3 +14,7 @@ pairing.json
 personal.json
 feishu.json
 dingtalk-bridge-state.json
+# Per-profile notes stay beside the installed SKILL.md link.
+/skills/hermes-im-bridge/references/*.local.md
+/skills/hermes-im-bridge/references/diagnostics.md
+/skills/hermes-im-bridge/references/scheduled-delivery.md

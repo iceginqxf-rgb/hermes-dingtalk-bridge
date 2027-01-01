@@ -140,6 +140,8 @@ python3 -B setup_bridge.py --home "$bridge_home" status
 
 维护技能叫 `hermes-im-bridge`。将仓库放在网关账号能长期读取的固定位置。每个 Hermes profile 使用自己的技能目录，只把 `SKILL.md` 链接到同一份仓库文件。各自的 `references/` 留在本机，不提交到仓库。
 
+按需在 `$bridge_home/skills/hermes-im-bridge/references/upgrade.local.md` 记录该实例的安装方式、上次验证的版本、私有备份路径及历史回执计数。先检查父目录的真实路径，避免沿目录软链接写进共享仓库。通用补丁和回放命令见[桌面升级指南](../desktop/README.md)。
+
 **旧版迁移**。如已安装 `hermes-dingtalk-bridge` 技能，先备份并比对主文档，把私有改动留在本机附记。将旧技能目录改名为 `hermes-im-bridge`，把原 `SKILL.md` 移到技能目录之外，再执行下方命令。若新目录已存在或旧目录本身是软链接，先核对指向和附记，避免覆盖。更新其他技能中的调用名，仓库名、网关插件名和配对目录保持原样。
 
 从仓库根目录为每个目标 profile 执行一次。只安装技能时可单独执行这一段。

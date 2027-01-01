@@ -1,6 +1,6 @@
 ---
 name: hermes-im-bridge
-description: 维护 Hermes Bot Chat 与钉钉、飞书私聊的同步。安装或升级桥接、检查多机器人共享源码及软链接、切换钉钉机器人 Stream、DWS 和 Lark CLI、检查长连接、本人身份、重复投递、定时任务、公开进度、附件和 Mac 实时气泡时使用。
+description: 维护 Hermes Bot Chat 与钉钉、飞书私聊的同步。升级 Hermes Agent 或桥接、移植和离线回放 Mac 实时气泡补丁、检查多机器人软链接、钉钉 Stream、DWS、Lark CLI、身份、去重、定时任务、公开进度及附件时使用。
 ---
 
 # Hermes 钉钉与飞书桥接维护
@@ -14,6 +14,13 @@ description: 维护 Hermes Bot Chat 与钉钉、飞书私聊的同步。安装�
 3. `status` 显示磁盘安装方式、保存的接入方式和回执。还要核实实际加载的插件版本、对应账号的消费者、最近补查和消息提交。专用私聊优先使用钉钉机器人 Stream 和飞书 Lark CLI 机器人收件。共用钉钉应用保留原生入口。飞书应用如还有其他原生业务，先保留现有部署并规划专用应用。只读检查可沿用已有回执，不用发新消息。
 4. 排障时按同一条消息的 ID 对照平台创建时间、实时事件或补查、会话提交、开始处理、用户气泡和回复回执。只有本人明确允许时才代发或补发，限定账号、接收方、内容和条数。
 
+## 新版检查要点
+
+- 1.9.2 在附件投影时交叉核对提交路由与回执平台。纯文字不解析历史元数据。用 `tests/test_display_recovery.py` 检查跨批次坏记录、平台不匹配及隐私过滤。
+- 忙时纠正输入的回归要模拟 `state_meta.get_many`，检查 `_buffer_steer` 收到的 submission 与应答 ID 是否一致。覆盖请求已结束、代次过期和非本人拒绝。详见仓库 `desktop/README.md`。若回放报缺少 `ruamel`，先核对回放子进程实际使用的 Python 是否为匹配源码的 PM 环境。
+- 官方渠道插件更新和本桥接版本分别检查。不要因官方飞书更新而开启第二个收件通道。基础 PM 环境缺 SDK 时对照实际启用的插件声明和对应环境，核对 `robot_stream.py --check` 及两个平台的消费进度。
+- `4de55effa943` 的消息签名在 `thread-signatures.ts` 生成。保留官方记忆化，使用 JSON 保留完整 ID，连同 `list.tsx` 的读取端一起验证。热恢复继承 `attachedTurnStartedAt`。完整回放须核实 19 个关键用例，包含冒号、换行、引号及合批去重。
+
 ## 共享插件检查
 
 1. 从 1.9.0 起，推荐在固定的仓库根目录执行 `python3 -B setup_bridge.py --home "$bridge_home" install --link`。每个 profile 的 `plugins/dingtalk-bridge` 链接到仓库的 `bridge/`。已有独立目录按[迁移步骤](https://github.com/iceginqxf-rgb/hermes-dingtalk-bridge/blob/main/docs/INSTALL.md#从独立目录迁移到软链接)操作。只安装维护技能的 profile 无需安装插件。
@@ -21,10 +28,19 @@ description: 维护 Hermes Bot Chat 与钉钉、飞书私聊的同步。安装�
 3. 每个 profile 独立保留 `config.yaml`、`.env`、`state.db`、`plugin-data/dingtalk-bridge/`、附件与技能附记。先从宿主清单的逻辑安装路径定位 profile，再解析根目录。若升级后找不到绑定，先查宿主是否把安装路径提前解析成了仓库路径。禁止把私有数据复制到共享仓库去适配。
 4. 在对应网关日志查重载之后的 `DingTalk bridge registered version=… mode=link`，再查 `DingTalk robot Stream ready` 和飞书消费者。注册日志仅说明插件代码已载入。核对该 profile 的实际会话、回执、补查游标和消费者数量后再判断是否正常。
 
+## 升级 Hermes Agent
+
+从桥接仓库根目录运行命令。`bridge_home` 是当前 profile 数据目录，`hermes_src` 是目标 Hermes 源码根目录。通过软链接安装技能时，从共享 `SKILL.md` 的真实位置找仓库，从逻辑安装位置找各自的私有附记。优先读本机仓库的 `desktop/README.md`。若存在 `references/upgrade.local.md`，按目标 profile 单独读取，不提交到共享仓库。
+
+1. **更新前**。区分宿主更新和桥接插件更新。只升级 Hermes Agent 时，先查更新计划、所有受影响的会话、待处理投递和即将执行的任务。在空闲窗口按下文分别备份。保留已有链接、收件方式、启用状态和绑定。无需重装桥接、重新配对或改动定时任务。记录原有失败和未知回执，禁止自动补发。
+2. **隔离试装**。本次公开补丁基于 `4de55effa943`。在目标提交的独立检出目录启用匹配的 Python 和 Node 环境。验证新版的会话提交、历史投影、`file.attach`、`session.redirect` 和 UI。遇到 `steer` 参数或会话对象变化，先按真实接口更新测试替身，验证成功、拒绝和过期代次。联用 `hermes-desktop-maintenance` 时，把两个桌面改动放在同一副本测试与打包。该基线已包含插件宿主启动修复，不再叠加旧补丁。
+3. **更新后逐个核对**。检查实际网关的代码版本、已服务的 profile 和更新后的注册日志。每个 profile 分别执行 `python3 -B setup_bridge.py --home "$bridge_home" doctor` 和 `status`，核对逻辑目录、`allow_gateway_injection`、双端本人和未归档的 Bot Chat。按下文检查各自收件连接、补查是否继续推进、待处理数和历史回执变化。若提示原生钉钉路由无法解析，先比对它是否属于当前绑定的会话，再结合桥接注册和实际收件判断。不要删路由或启用第二套收件。
+4. **核对历史**。用已保存的同一次提交比对 `tui_gateway.server._history_to_messages` 和 `hermes_cli.web_routers.sessions._project_for_display` 的显示结果。前者经过 server 绑定，直接导入实现模块可能缺少全局依赖。两条路径均应先执行宿主的可见性过滤，保留本人配文，附件各一份，不改原始消息。仅报告数量和是否一致。
+
 ## Hermes Desktop 升级后
 
 1. 核对正在运行的 Mac 应用路径和对应源码。升级可能替换应用包，即使源码里仍保留补丁。优先使用已有观察或获准的测试，在打开的 Bot Chat 底部看一轮慢回复。通过的标准是已绑定的钉钉或飞书用户气泡在助手首句前独立出现，回合结束、切走再回来各只有一份。新版通过即可结束这一项。
-2. 如果气泡晚到，查该轮网关的 `session.info.pending`。消息还在 `queued` 时先查前一轮。确认同一输入已在首句回复前变成 `started`、`automation=false`，才处理桌面显示。
+2. 如果气泡晚到，按当前协议查 `session.info` 事件的 `pending_submissions` 和恢复快照的 `pending` 或 `info.pending_submissions`。还在 `queued` 时先查前一轮。确认当前执行代次的真人输入已在首句回复前成为 `started`、`automation=false`，再处理桌面显示。保留完整输入 ID，重复事件只显示一次，同文不同 ID 要分开。官方已覆盖普通排队消息，先核对 `message.start` 的正文。历史合并行用 `submissionIds` 匹配完整输入 ID。另测两个平台仅有恢复快照的场景，普通排队测试通过还不能移除热恢复补偿。
 3. 在[桥接仓库](https://github.com/iceginqxf-rgb/hermes-dingtalk-bridge)的本地检出目录运行以下只读检查。`hermes_src` 指向与实际客户端对应的 Hermes 源码根目录。仓库里唯一维护的桌面补丁是 `desktop/live-user-bubble.patch`。
 
    ```sh
@@ -34,10 +50,10 @@ description: 维护 Hermes Bot Chat 与钉钉、飞书私聊的同步。安装�
    | 输出 | 接下来怎么做 |
    | --- | --- |
    | `present` | 源码已具备补丁的运行时改动。先跑桌面回归，再核对实际加载的构建。 |
-   | `applicable` | 新版确实缺少实时气泡时，运行 `sh desktop/check-live-bubble.sh --apply "$hermes_src"`。重复执行会识别已应用状态。 |
+   | `applicable` | 确认缺少相应行为后在隔离副本运行 `sh desktop/check-live-bubble.sh --apply "$hermes_src"`。会识别已存在且内容相同的 `external-text-prompt.ts` 或仅缺的附件改动。 |
    | `diverged` | 上游或本机改动已改变上下文。对照当前的事件处理、会话恢复和列表去重代码，在独立副本验证新版是否已经实现相同行为。只有行为缺失才移植对应改动，并更新回归用例。 |
 
-4. 按仓库的六组桌面测试验证消息 ID 含冒号、回合开始和重连去重。需要部署时，用这套安装的构建、签名和启动方式更新实际运行的应用。例如，支持源码构建的 Mac 可执行 `hermes desktop --build-only --force-build`，核对输出的应用路径，验证签名并重新打开该包。用第 1 步的时序复验。只能做离线回放时，在结果中标明。桌面修复可复用现有网关、配对和投递账本。[桌面测试和构建步骤](https://github.com/iceginqxf-rgb/hermes-dingtalk-bridge/blob/main/desktop/README.md#在独立源码副本验证)
+4. 在依赖就绪的独立副本执行 `python3 -B desktop/replay.py "$hermes_src"`，运行七组会话与列表测试，再验证 PDF、图片、音视频与附件分行。`--stock` 仅回放原版 PDF。测试包括钉钉和飞书的事件、热恢复、含冒号的输入 ID 及首句出现前后的用户节点。正式更新只在确认需要时构建和部署。确认运行中 App 的路径、安装标记、签名以及渲染器里的 `liveAdmissionId` 和附件处理代码。按第 1 步复查。区分真实收件、历史只读核对、离线回放与新消息实测。[桌面测试和构建步骤](https://github.com/iceginqxf-rgb/hermes-dingtalk-bridge/blob/main/desktop/README.md#在独立源码副本验证)
 
 钉钉或飞书传来的新 PDF 由桥接生成首页并与原件同条提交，点击文件入口使用 Hermes 原生打开方式。旧记录的文件入口可能显示完整路径，点开仍是原件。已停用的附件右侧预览无需随升级恢复。曾经部署过它的旧安装可以按仓库步骤撤回。[旧构建迁移](https://github.com/iceginqxf-rgb/hermes-dingtalk-bridge/blob/main/desktop/README.md#已经安装过旧附件补丁)
 
@@ -115,10 +131,10 @@ SQL
 
 ## 本地回归与现场验收
 
-- 新环境无需账号即可执行离线回归。运行 `python3 -B -m unittest discover -s tests -p 'test_feishu.py'` 可检查飞书订阅恢复、消息去重和思考表情。用相同命令选择 `test_setup.py`、`test_robot_stream.py`、`test_dws.py`、`test_personal.py`、`test_images.py`、`test_bot_media.py` 或 `test_files.py` 可检查安装、钉钉投递和附件。
+- 新环境无需账号即可执行离线回归。运行 `python3 -B -m unittest discover -s tests -p 'test_feishu.py'` 可检查飞书订阅恢复、消息去重和思考表情。用相同命令选择 `test_setup.py`、`test_robot_stream.py`、`test_dws.py`、`test_personal.py`、`test_images.py`、`test_bot_media.py`、`test_display_recovery.py` 或 `test_files.py` 可检查安装、钉钉投递和附件。
 - `test_robot_stream.py` 用临时账本测试身份、落库确认、同文连发、回声、补查和切换回退。有 `dingtalk-stream` 时还会用真实 SDK 和模拟连接核对协议 ACK。
-- 完整 Python 回归需要在支持版本的 Hermes Python 环境中运行。在桥接仓库根目录将 Hermes 源码加入 `PYTHONPATH`，执行 `python3 -B -m unittest discover -s tests -v`。它使用临时数据库和模拟发送器，验证真实网关提交类型、目标会话、两端配对、回执去重、公开文字过滤和 Markdown 分块。
-- 需要验证桌面时，运行随仓库附带的 `desktop/README.md` 六组测试，然后观察真实聊天正文。再按需回放 PDF 与附件分行。记录钉钉或飞书发送、本轮开始、用户气泡出现和首句回复出现的时刻。重新打开会话，确认原气泡只有一个。手机端的结果按实际使用的 Hermes iOS、钉钉或飞书客户端分别记录。
+- 完整 Python 回归需要在支持版本的 Hermes Python 环境中运行。在桥接仓库根目录将 Hermes 源码加入 `PYTHONPATH`，执行 `python3 -B -m unittest discover -s tests -v`。它使用临时数据库和模拟发送器。PM 版须匹配源码和已初始化的数据根，先完成依赖激活，再隔离测试用 profile。若只在临时目录里提示找不到已提交的依赖环境，核对 `HERMES_HOME` 和启动顺序，不要对生产安装直接执行修复。见仓库 `desktop/README.md` 的命令。
+- 需要验证桌面时，按 `desktop/README.md` 运行完整回放。确认报告核实 19 个关键用例，缺项时先排查测试补丁和项目筛选。现场验收记录钉钉或飞书发送、本轮开始、用户气泡出现和首句回复出现的时刻。重新打开会话，确认原气泡只有一个。手机端的结果按实际使用的 Hermes iOS、钉钉或飞书客户端分别记录。
 - 若需以本人身份发新的实测消息，用用户同意的账号、目标私聊和条数。已有真实回执能解释当前问题时，直接沿用。
 
 ## 暂停、升级和回退

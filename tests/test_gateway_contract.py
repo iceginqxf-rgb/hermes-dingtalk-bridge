@@ -112,16 +112,31 @@ class GatewayContract(unittest.TestCase):
         mirror.finish_correction.side_effect = lambda keys, accepted: calls.append(("finish", accepted))
         agent = InterruptControlMixin()
         agent._executing_tools = True
-        agent.steer = lambda text, *, voice=None: calls.append(("agent", text)) or True
+        # Observe the actual buffer; newer redirects can bypass the public steer method.
+        append = agent._buffer_steer
+
+        def observe(part, **flags):
+            calls.append(("agent", part.text))
+            return append(part, **flags)
+
+        agent._buffer_steer = observe
 
         async def while_running(sid, generation, apply):
             if generation != 7:
                 raise AuthorityRefusal("stale_generation")
             return apply()
 
+        class StateMeta(dict):
+            # The gateway checks for an interrupted goal in a pooled read.
+            def get_many(self, keys):
+                return tuple(self.get(key) for key in keys)
+
+        store = SimpleNamespace(lineage=SimpleNamespace(tip=lambda sid: sid), state_meta=StateMeta())
+        sessions = {sid: SimpleNamespace(source=None) for sid in ("room", "another-chat")}
         authority = SimpleNamespace(profile_id=home, epoch=2, authorize=Mock(),
+                                    sessions=sessions, persistence=store,
                                     with_running_generation_async=while_running,
-                                    steer_agent=lambda *args: (agent, False))
+                                    steer_agent=lambda *args, client=None: (agent, False))
         connection = SimpleNamespace(authority=authority, actor=SimpleNamespace(subject="owner"),
                                      client={"name": "hermes-desktop", "kind": "desktop"})
         ref = SessionRef(home, "room")
@@ -136,12 +151,14 @@ class GatewayContract(unittest.TestCase):
             try:
                 result = asyncio.run(call())
                 self.assertEqual(result["status"], "redirected")
+                self.assertTrue(result["submission_id"])
+                self.assertEqual([part.submission for part in agent._pending_steer_parts], [result["submission_id"]])
                 self.assertEqual(calls, [("reserve", "mid-turn correction"), ("agent", "mid-turn correction"),
                                          ("finish", True)])
                 with self.assertRaises(AuthorityRefusal):
                     asyncio.run(call(generation=6))
                 self.assertEqual(calls[-2:], [("reserve", "mid-turn correction"), ("finish", False)])
-                agent.steer = lambda text, *, voice=None: False
+                agent._executing_tools = False  # no tool or model request can accept a redirect
                 self.assertEqual(asyncio.run(call())["status"], "rejected")
                 self.assertEqual(calls[-1], ("finish", False))
                 count = mirror.reserve_correction.call_count
